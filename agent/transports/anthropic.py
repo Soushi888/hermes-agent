@@ -9,6 +9,11 @@ _MCP_PREFIX = "mcp__"
 _THINKING_TYPES = ("thinking", "redacted_thinking")
 
 
+# The deferred-tool bridge names (tools.tool_search_catalog.BRIDGE_TOOL_NAMES), kept literal here: importing that
+# module pulls in its BM25 stemmer, which the response path has no use for. A test pins the two sets equal.
+_BRIDGE_TOOL_NAMES = frozenset({"tool_search", "tool_describe", "tool_call"})
+
+
 def _unprefix_oauth_tool_name(name: str) -> str:
     """Reverse the OAuth-wire ``mcp__`` prefix back to the registered tool name.
     Two originals map onto one wire name (``read_file`` / ``mcp_linear_get_issue``), so
@@ -20,6 +25,10 @@ def _unprefix_oauth_tool_name(name: str) -> str:
     for candidate in (name, "mcp_" + bare, bare):
         if _tool_registry.get_entry(candidate):
             return candidate
+    # The deferred-tool bridge (tool_search / tool_describe / tool_call) is injected per agent, never registered, so the
+    # lookup above misses it and every bridge call reached validate_tool_calls as "mcp__tool_call", to be auto-repaired.
+    if bare in _BRIDGE_TOOL_NAMES:
+        return bare
     return _OAUTH_TOOL_NAME_REVERSE_ALIASES.get(bare, name)
 
 

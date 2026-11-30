@@ -18,6 +18,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -304,3 +306,41 @@ class TestAnthropicOAuthClassifierAlias:
         assert kwargs["tools"][0]["name"] == "session_search"
         assert "session_search" in kwargs["tools"][0]["description"]
 
+
+
+class TestOAuthDeferredToolBridgeRoundTrip:
+    """The deferred-tool bridge (``tool_search``, ``tool_describe``, ``tool_call``) is injected per agent and is not in
+    the tool registry, so the registry lookup alone left ``mcp__tool_call`` unresolved, and every bridge call was
+    auto-repaired downstream ("Auto-repaired tool name: 'mcp__tool_call' -> 'tool_call'"). It must round-trip here."""
+
+    def _get_transport(self):
+        from agent.transports.anthropic import AnthropicTransport
+        return AnthropicTransport()
+
+    def test_bridge_names_round_trip_with_an_empty_registry(self):
+        transport = self._get_transport()
+        for name in ("tool_search", "tool_describe", "tool_call"):
+            response = _make_response(_make_tool_use_block(f"mcp__{name}"))
+            with patch("tools.registry.registry", _FakeRegistry(set())):
+                result = transport.normalize_response(response, strip_tool_prefix=True)
+            assert [tc.name for tc in result.tool_calls] == [name]
+
+    def test_a_registered_tool_under_the_mcp_form_still_wins(self):
+        transport = self._get_transport()
+        response = _make_response(_make_tool_use_block("mcp__tool_call"))
+        with patch("tools.registry.registry", _FakeRegistry({"mcp_tool_call"})):
+            result = transport.normalize_response(response, strip_tool_prefix=True)
+        assert [tc.name for tc in result.tool_calls] == ["mcp_tool_call"]
+
+    def test_an_unknown_name_is_left_as_it_came(self):
+        transport = self._get_transport()
+        response = _make_response(_make_tool_use_block("mcp__no_such_tool"))
+        with patch("tools.registry.registry", _FakeRegistry(set())):
+            result = transport.normalize_response(response, strip_tool_prefix=True)
+        assert [tc.name for tc in result.tool_calls] == ["mcp__no_such_tool"]
+
+    def test_the_literal_bridge_set_matches_the_catalog(self):
+        pytest.importorskip("snowballstemmer")
+        from agent.transports.anthropic import _BRIDGE_TOOL_NAMES
+        from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
+        assert _BRIDGE_TOOL_NAMES == BRIDGE_TOOL_NAMES
