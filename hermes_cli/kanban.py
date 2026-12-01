@@ -417,6 +417,10 @@ def _cmd_swarm(args: argparse.Namespace) -> int:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    links = bool(getattr(args, "links", False))
+    if links and not getattr(args, "json", False):
+        return _err("kanban: --links is only valid with --json (it adds link ids to the JSON rows); "
+                    "rerun as `hermes kanban list --json --links`", 2)
     assignee = args.assignee
     if args.mine and not assignee:
         assignee = _profile_author()
@@ -428,7 +432,14 @@ def _cmd_list(args: argparse.Namespace) -> int:
             include_archived=args.archived, order_by=getattr(args, "sort", None),
             workflow_template_id=args.workflow_template_id, current_step_key=args.current_step_key,
         )
-    if _json_out(args, [_task_to_dict(t) for t in tasks]):
+        graph = kb.task_graph_contexts(conn, [t.id for t in tasks]) if links else {}
+    rows = [_task_to_dict(t) for t in tasks]
+    if links:
+        for row in rows:
+            ctx = graph[row["id"]]
+            row["parents"] = sorted(p["id"] for p in ctx["parents"])
+            row["children"] = sorted(c["id"] for c in ctx["children"])
+    if _json_out(args, rows):
         return 0
     # Passive discoverability: only multi-board users see which board this is.
     try:
