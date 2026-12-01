@@ -953,7 +953,7 @@ hermes kanban create "<title>" [--body ...] [--assignee <profile>]
 hermes kanban list [--mine] [--assignee P] [--status S] [--tenant T] [--archived]
         [--workflow-template-id <id>] [--current-step-key <key>]
         [--sort completed-desc|created|created-desc|priority|priority-desc|status|assignee|title|updated]
-        [--json]
+        [--json] [--links]
 hermes kanban show <id> [--json]
 hermes kanban assign <id> <profile>                    # or 'none' to unassign
 hermes kanban reassign <id>... <profile>               # bulk re-assign tasks to a profile
