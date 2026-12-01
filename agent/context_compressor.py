@@ -892,6 +892,12 @@ def _typed_user_text(content: str) -> str:
     return (describe_skill_invocation(content, separator=" ") or "") if skills_loaded_by_scaffold(content) else content
 
 
+def _strip_process_notices(content: str) -> str:
+    """``content`` without background-process-notice blocks: process output is never the user's words."""
+    from agent.prompt_builder import strip_process_notice_blocks
+    return strip_process_notice_blocks(content)
+
+
 def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
     """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none."""
     collected: list[str] = []
@@ -899,7 +905,7 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
     for msg in reversed(turns):
         if msg.get("role") != "user":
             continue
-        content = _typed_user_text(_content_text_for_contains(msg.get("content")))
+        content = _typed_user_text(_strip_process_notices(_content_text_for_contains(msg.get("content"))))
         if _synthetic_user_row(content):
             continue
         remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
@@ -4012,7 +4018,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         for msg in reversed(messages):
             if msg.get("role") != "user" or not _is_real_user_message(msg):
                 continue
-            text = _redact_compaction_text(_typed_user_text(_content_text_for_contains(msg.get("content"))).strip())
+            text = _redact_compaction_text(_typed_user_text(_strip_process_notices(_content_text_for_contains(msg.get("content")))).strip())
             if not text:
                 continue
             if len(text) > _ACTIVE_TASK_MAX_CHARS:

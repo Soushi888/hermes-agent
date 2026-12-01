@@ -20,16 +20,11 @@ STEER_MODE = "steer"
 
 
 def steer_requested(evt: Any) -> bool:
-    """True only for a process completion the process armed with ``notify='steer'``."""
+    """True only for a process completion the process armed with ``notify='steer'``. This is the gate: the
+    gateway transfers an admitted row only for an event that passes it (``_steer_admitted_completion``), and
+    ``transfer_admitted_notice`` leaves the row queued when the running agent lacks the process-notice seam or
+    no agent is running."""
     return isinstance(evt, dict) and evt.get("type") == "completion" and evt.get("notify_mode") == STEER_MODE
-
-
-def steer_target(evt: Any, running_agent: Any) -> str:
-    """``"steer"`` when a steer-armed completion meets a running agent that takes process notices;
-    ``"queue"`` otherwise (idle, no seam, or not steer-armed)."""
-    if not steer_requested(evt) or running_agent is None:
-        return "queue"
-    return "steer" if callable(getattr(running_agent, "steer_process_notice", None)) else "queue"
 
 
 async def transfer_admitted_notice(authority: Any, ref: Any, admission_id: str, text: str) -> bool:

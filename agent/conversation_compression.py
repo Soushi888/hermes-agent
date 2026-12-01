@@ -2103,21 +2103,36 @@ def conversation_history_after_compression(
     return None
 
 
+def _user_steer_texts(message: Any) -> list[str]:
+    """Non-empty user-marker block texts of *message*, in order. Process-notice blocks never count."""
+    from agent.prompt_builder import USER_STEER_KIND, steer_blocks
+    return [inner for kind, inner in steer_blocks(_message_text(message)) if kind == USER_STEER_KIND and inner]
+
+
+def _is_process_notice_row(message: Any) -> bool:
+    """True for a row the steer batch builder marked as process-only (``display_kind`` process_notice)."""
+    from agent.prompt_builder import PROCESS_NOTICE_DISPLAY_KIND
+    return isinstance(message, dict) and message.get("display_kind") == PROCESS_NOTICE_DISPLAY_KIND
+
+
 def _is_real_user_message(message: Any) -> bool:
     """Distinguish human intent from user-role runtime scaffolding.
     A compaction summary flipped to ``role="user"`` for alternation is scaffolding and must not short-circuit
-    anchor restoration."""
+    anchor restoration.
+
+    Classification is structural: a process-notice row is never intent, and in a mixed batch only the text of
+    the user-marker blocks counts. A process notice's own text cannot forge a user block (see
+    ``prompt_builder.neutralize_control_markers``)."""
     if not isinstance(message, dict) or message.get("role") != "user":
         return False
     if is_user_role_scaffolding(message) or not _message_text(message).strip():
         return False
-    # A background-process notice is tool-output-grade data, never the user's own intent. A batch row
-    # that also carries a real steer block still counts (its user marker is the intent).
-    text = _message_text(message)
-    process_open, _ = _process_notice_markers()
-    user_open, _ = _steer_markers()
-    if process_open in text and user_open not in text:
+    if _is_process_notice_row(message):
         return False
+    if not _user_steer_texts(message):
+        process_open, _ = _process_notice_markers()
+        if process_open in _message_text(message):
+            return False  # process output with no user block: not the user's words
     from agent.context_compressor import ContextCompressor
     return not ContextCompressor._is_synthetic_compression_user_turn(message)
 
@@ -2186,10 +2201,19 @@ def _extract_process_notice_texts(message: Any) -> list[str]:
 
 
 def _extract_steer_text_from_message(message: Any) -> Optional[str]:
-    """Extract the inner user text from a steer marker, or None."""
+    """The user's own text from a steer row: the user-marker block(s) only, or None. A process-notice block
+    is never returned, even when its text reproduces the user marker."""
+    if _is_process_notice_row(message):
+        return None
+    texts = _user_steer_texts(message)
+    if texts:
+        return "\n".join(texts)
     text = _message_text(message)
     if not text:
         return None
+    process_open, _ = _process_notice_markers()
+    if process_open in text:
+        return None  # process output with no user block
     open_marker, close_marker = _steer_markers()
     start = text.find(open_marker)
     if start == -1:
@@ -2210,10 +2234,12 @@ def _extract_steer_text_from_message(message: Any) -> Optional[str]:
 
 
 def _compressed_has_busy_steer(messages: list) -> bool:
-    """Whether *messages* already carries a steer marker in a ``role=tool`` row.
-    Only tool rows count, so a summary merely quoting the marker text is not mistaken for live intent."""
+    """Whether *messages* already carries the user's steer in a ``role=tool`` row.
+    Only tool rows count, so a summary merely quoting the marker text is not mistaken for live intent. A process
+    notice is not the user's intent, so it does not count."""
     return any(
-        isinstance(msg, dict) and msg.get("role") == "tool" and _message_contains_busy_steer(msg) for msg in messages
+        isinstance(msg, dict) and msg.get("role") == "tool" and _extract_steer_text_from_message(msg) is not None
+        for msg in messages
     )
 
 
@@ -2316,6 +2342,18 @@ def _insert_real_user_anchor(messages: list, anchor: dict) -> CompressedUserTurn
     return "merged"
 
 
+def _user_intent_anchor(message: dict) -> dict:
+    """The compacted copy of a real user row, holding only the user's own words. A row that also carries a
+    process notice is re-marked with its user-marker block(s) alone, so the notice never becomes intent."""
+    from agent.context_compressor import _fresh_compaction_message_copy
+    from agent.prompt_builder import PROCESS_STEER_KIND, STEER_DISPLAY_KIND, format_steer_marker, steer_blocks
+    anchor = _fresh_compaction_message_copy(message)
+    if any(kind == PROCESS_STEER_KIND for kind, _ in steer_blocks(_message_text(message))):
+        anchor["content"] = format_steer_marker("\n".join(_user_steer_texts(message))).lstrip()
+        anchor["display_kind"] = STEER_DISPLAY_KIND
+    return anchor
+
+
 def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) -> CompressedUserTurnOutcome:
     """Preserve human intent, not merely a synthetic user-role placeholder."""
     if any(_is_real_user_message(message) for message in compressed) or _compressed_has_busy_steer(compressed):
@@ -2327,7 +2365,7 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # walk treats the whole compacted transcript as unpersisted and re-INSERTs it — the live set doubles on
     # every compaction (~58K → ~512K tokens in production).
     from agent.context_compressor import (
-        ContextCompressor, COMPRESSION_CONTINUATION_USER_CONTENT, _fresh_compaction_message_copy,
+        ContextCompressor, COMPRESSION_CONTINUATION_USER_CONTENT,
     )
     if any(ContextCompressor._has_merged_inflight_replay(message) for message in compressed):
         # The in-flight request was restated onto the summary carrier (#100818); an anchor would duplicate it.
@@ -2339,7 +2377,7 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # #100053.
     for message in reversed(original_messages):
         if _is_real_user_message(message):
-            return _insert_real_user_anchor(compressed, _fresh_compaction_message_copy(message))
+            return _insert_real_user_anchor(compressed, _user_intent_anchor(message))
         if not isinstance(message, dict) or message.get("role") != "tool":
             continue
         steer_text = _extract_steer_text_from_message(message)

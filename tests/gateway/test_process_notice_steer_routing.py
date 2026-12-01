@@ -9,7 +9,8 @@ import pytest
 # inside a test (the home-I/O guard refuses it there when this checkout lives under the real Hermes home).
 import gateway.run
 import run_agent
-from gateway.process_notice_steer import steer_target
+from gateway import process_notice_steer as pns
+from gateway.process_notice_steer import steer_requested
 from gateway.run_notifications import _watch_notification_metadata
 from tools import terminal_tool as tt
 from tools.process_registry import ProcessSession
@@ -91,20 +92,17 @@ def _steer_mode(session, watcher):
     return evt.get("notify_mode", "")
 
 
-def test_steer_armed_completion_routes_to_steer_only_while_agent_runs():
-    evt = _evt(notify_mode="steer")
-    agent = _RunningAgent()
-    assert steer_target(evt, agent) == "steer"
-    assert steer_target(evt, None) == "queue"  # idle: exactly notify=true, a new turn
-    assert steer_target(evt, _PlainRunningAgent()) == "queue"  # no process-notice seam
+def test_steer_gate_admits_only_steer_armed_process_completions():
+    assert steer_requested(_evt(notify_mode="steer")) is True
+    assert steer_requested(_evt()) is False  # notify=true
+    assert steer_requested(_evt(notify_mode="")) is False
+    assert steer_requested({"type": "delegation", "notify_mode": "steer"}) is False
+    assert steer_requested({"type": "plugin", "notify_mode": "steer"}) is False
 
 
-def test_plain_notify_and_internal_events_keep_queueing_while_running():
-    agent = _RunningAgent()
-    assert steer_target(_evt(), agent) == "queue"  # notify=true
-    assert steer_target(_evt(notify_mode=""), agent) == "queue"
-    assert steer_target({"type": "delegation", "notify_mode": "steer"}, agent) == "queue"
-    assert steer_target({"type": "plugin", "notify_mode": "steer"}, agent) == "queue"
+def test_steer_target_has_no_orphan_gate():
+    """Finding 4: the gate is steer_requested + transfer_admitted_notice; no unused router remains."""
+    assert not hasattr(pns, "steer_target")
 
 
 def test_steer_notice_metadata_flags_the_admitted_event_only_when_armed():
@@ -117,7 +115,7 @@ def test_steer_notice_metadata_flags_the_admitted_event_only_when_armed():
 
 @pytest.mark.parametrize("bad", ["", None, "STEER", "true"])
 def test_unknown_notify_mode_values_never_steer(bad):
-    assert steer_target(_evt(notify_mode=bad), _RunningAgent()) == "queue"
+    assert steer_requested(_evt(notify_mode=bad)) is False
 
 
 
@@ -206,3 +204,79 @@ def test_transfer_to_agent_without_process_seam_never_touches_the_row(monkeypatc
     ok, adm, _ = _transfer(monkeypatch, _PlainRunningAgent())
     assert ok is False
     assert adm.steered == []
+
+
+# ---- Review round 1: fold across notify modes (finding 2) and the persisted opt-in (finding 2 support) --------
+
+import json
+
+
+def _queued_completion(*, steer: bool):
+    descriptor = {"notification_category": "result", "identities": []}
+    if steer:
+        descriptor["process_notice_steer"] = True
+    return SimpleNamespace(
+        admission_id="a-tail", status="queued", principal_id="automation:agent:main:x",
+        request_id=json.dumps(["completion", "proc_0", "e0"]),
+        payload={"local_automation_v1": descriptor}, _steer=steer)
+
+
+def _patch_waiting_queue(monkeypatch, tail):
+    import gateway.session_automation as sa
+    import gateway.session_authority as sauth
+    import gateway.session_detached as sdet
+
+    monkeypatch.setattr(sdet, "route_entry", lambda _a, _k: SimpleNamespace(session_key="agent:main:x"))
+    monkeypatch.setattr(sa, "_route_owner", lambda _a, _e: "sid")
+    store = SimpleNamespace(admissions=SimpleNamespace(list=lambda **_kw: [tail]))
+    monkeypatch.setattr(sa, "authority_persistence", lambda _a: store)
+    monkeypatch.setattr(sauth, "admission_row", lambda row: {
+        "admission_id": row.admission_id, "request_id": row.request_id, "payload": row.payload,
+        "principal_id": row.principal_id})
+
+
+def _waiting(monkeypatch, *, waiting_steer: bool, evt: dict):
+    import gateway.session_automation as sa
+
+    _patch_waiting_queue(monkeypatch, _queued_completion(steer=waiting_steer))
+    event = SimpleNamespace(text="new result", metadata={})
+    return sa._waiting_completion(SimpleNamespace(), evt, event)
+
+
+def test_notify_true_completion_never_folds_into_a_steer_armed_waiting_row(monkeypatch):
+    """Finding 2: a queued notify=true completion must not be steered as part of a steer-armed row."""
+    assert _waiting(monkeypatch, waiting_steer=True, evt=_evt()) is None
+
+
+def test_steer_armed_completion_never_folds_into_a_notify_true_waiting_row(monkeypatch):
+    assert _waiting(monkeypatch, waiting_steer=False, evt=_evt(notify_mode="steer")) is None
+
+
+def test_steer_armed_completion_folds_into_a_steer_armed_waiting_row(monkeypatch):
+    assert _waiting(monkeypatch, waiting_steer=True, evt=_evt(notify_mode="steer")) is not None
+
+
+def test_plain_completion_still_folds_into_a_plain_waiting_row(monkeypatch):
+    assert _waiting(monkeypatch, waiting_steer=False, evt=_evt()) is not None
+
+
+def test_steer_opt_in_is_an_admissible_persisted_automation_key():
+    """The fold reads the opt-in from the stored row, so the key must survive snapshot validation."""
+    import gateway.session_automation as sa
+    from persistence.core.errors import AuthorityRefusal
+
+    assert "process_notice_steer" in sa._AUTOMATION_METADATA
+    helper = getattr(sa, "automation_steer_metadata", None)
+    assert helper is not None
+    assert helper({"process_notice_steer": True}) == {"process_notice_steer": True}
+    assert helper({}) == {}
+    with pytest.raises(AuthorityRefusal):
+        helper({"process_notice_steer": "yes"})
+
+
+def test_steer_armed_watch_metadata_passes_the_automation_admission_gate():
+    """snapshot_automation refuses any event metadata key outside _AUTOMATION_METADATA (invalid_params)."""
+    import gateway.session_automation as sa
+
+    meta = _watch_notification_metadata(_evt(notify_mode="steer"), SimpleNamespace(platform=None))
+    assert set(meta) - sa._AUTOMATION_METADATA == set()

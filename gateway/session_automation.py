@@ -106,6 +106,16 @@ def _replaced_tick_claimed(runner, prepared):
     return bool(row) and row.status != 'queued'
 
 
+def automation_steer_metadata(metadata):
+    """The steer opt-in a notify='steer' completion carries (``process_notice_steer``). Only ``True`` is stored,
+    so the fold reads the opt-in from the stored row and an older admission's fingerprint is unchanged."""
+    if 'process_notice_steer' not in metadata:
+        return {}
+    if metadata['process_notice_steer'] is not True:
+        raise AuthorityRefusal('invalid_params')
+    return {'process_notice_steer': True}
+
+
 async def admit_process_notice(runner, authority, adapter, event, evt):
     """Admit a process notice. A completion and the withdrawal of its process's waiting ticks hold
     the heartbeat lock together; a tick already holds it (``deliver_heartbeat``)."""
@@ -181,6 +191,10 @@ def _waiting_completion(authority, evt, event):
     descriptor = _descriptor(tail.payload)
     if (descriptor.get('notification_category', 'result') != event.metadata.get('notification_category', 'result')
             or descriptor.get('display_kind') != event.metadata.get('display_kind')):
+        return None
+    # Never fold across notify modes: a steer-armed row would take the other completion's text into the running
+    # turn without that completion's own opt-in (and a steer-armed completion must not ride a plain row).
+    if bool(descriptor.get('process_notice_steer')) != steer_requested(evt):
         return None
     return {**admission_row(tail), '_skip': skip}
 
@@ -429,7 +443,8 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card'})
+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card',
+    'process_notice_steer'})
 
 
 def admission_display(payload):
@@ -549,7 +564,7 @@ def snapshot_automation(authority, adapter, event, identity):
             or set(event.metadata) - _AUTOMATION_METADATA):
         raise AuthorityRefusal('invalid_params')
     notification = (automation_notification_metadata(event.metadata) | automation_display_metadata(event.metadata)
-                    | _tick_metadata(event.metadata))
+                    | _tick_metadata(event.metadata) | automation_steer_metadata(event.metadata))
     entry = _owner(runner, event, authority)
     from gateway.session_detached import detached_route_of
     if event.source.platform == Platform.LOCAL or detached_route_of(event.source):
@@ -664,6 +679,7 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
     descriptor = {'identity': identity, 'owner': ref.session_id,
                   'route': entry.session_key, 'target': entry.session_id}
     descriptor.update(automation_notification_metadata(event.metadata))
+    descriptor.update(automation_steer_metadata(event.metadata))
     descriptor.update(automation_display_metadata(event.metadata))
     descriptor.update(_tick_metadata(event.metadata))
     if 'completion_wakes_parent' in event.metadata:

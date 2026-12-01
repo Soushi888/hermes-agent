@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import queue
+import re
 import sys
 import threading
 from collections import OrderedDict
@@ -595,9 +596,65 @@ USER_STEER_KIND = "user"
 PROCESS_STEER_KIND = "process"
 
 
+# Process output is tool output, so it must never reproduce a control-frame opener. The "[" of any user or
+# process-notice marker opener/closer becomes "⟦": the text stays readable, and no byte sequence in it can match
+# a marker the readers look for. Only the "[" is replaced, so one pass cannot manufacture a new opener.
+_CONTROL_OPENER_RE = re.compile(r"\[(?=/?(?:OUT-OF-BAND|BACKGROUND PROCESS))")
+
+
+def neutralize_control_markers(text: str) -> str:
+    """``text`` with every user- and process-notice marker opener/closer made inert (see above)."""
+    return _CONTROL_OPENER_RE.sub("⟦", text)
+
+
 def format_process_notice_marker(notice_text: str) -> str:
-    """Wrap one process completion in its own marker (never the user marker)."""
-    return f"\n\n{PROCESS_NOTICE_MARKER_OPEN}\n{notice_text}\n{PROCESS_NOTICE_MARKER_CLOSE}"
+    """Wrap one process completion in its own marker (never the user marker), with its text neutralized."""
+    return f"\n\n{PROCESS_NOTICE_MARKER_OPEN}\n{neutralize_control_markers(notice_text)}\n{PROCESS_NOTICE_MARKER_CLOSE}"
+
+
+def _scan_steer_blocks(text: str) -> list[tuple[str, int, int, str]]:
+    """Structural scan of a steer row: ``(kind, span_start, span_end, inner)`` per block, in order.
+
+    ``kind`` is ``USER_STEER_KIND`` for a user-marker block and ``PROCESS_STEER_KIND`` for a process-notice
+    block. Text outside any block is ignored. An opener with no closer ends the scan."""
+    spans = (
+        (STEER_MARKER_OPEN, STEER_MARKER_CLOSE, USER_STEER_KIND),
+        (PROCESS_NOTICE_MARKER_OPEN, PROCESS_NOTICE_MARKER_CLOSE, PROCESS_STEER_KIND),
+    )
+    blocks: list[tuple[str, int, int, str]] = []
+    cursor = 0
+    while True:
+        found = [(text.find(opener, cursor), opener, closer, kind) for opener, closer, kind in spans]
+        found = [item for item in found if item[0] != -1]
+        if not found:
+            break
+        start, opener, closer, kind = min(found, key=lambda item: item[0])
+        inner_start = start + len(opener)
+        end = text.find(closer, inner_start)
+        if end == -1:
+            break
+        blocks.append((kind, start, end + len(closer), text[inner_start:end].strip()))
+        cursor = end + len(closer)
+    return blocks
+
+
+def steer_blocks(text: str) -> list[tuple[str, str]]:
+    """``[(kind, inner)]`` for the marker blocks of a steer row, in order (readers classify by this structure)."""
+    return [(kind, inner) for kind, _start, _end, inner in _scan_steer_blocks(text)]
+
+
+def strip_process_notice_blocks(text: str) -> str:
+    """``text`` with every process-notice block, markers included, removed: what the row says as the user."""
+    if PROCESS_NOTICE_MARKER_OPEN not in text:
+        return text
+    pieces: list[str] = []
+    cursor = 0
+    for kind, start, end, _inner in _scan_steer_blocks(text):
+        if kind == PROCESS_STEER_KIND:
+            pieces.append(text[cursor:start])
+            cursor = end
+    pieces.append(text[cursor:])
+    return "".join(pieces)
 
 
 def steer_batch_row(parts: list[tuple[str, str]]) -> dict[str, Any]:
