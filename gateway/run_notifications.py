@@ -22,6 +22,7 @@ from agent.retry_utils import jittered_backoff
 from gateway.config import Platform, _BUILTIN_PLATFORM_VALUES
 from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.process_notice_steer import steer_requested
 from gateway.session import SessionEntry, SessionSource, SessionStore
 from gateway.run_profile_home import completion_event_scope_or_refuse
 from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_target_key, _send_error, _send_failed
@@ -148,6 +149,10 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
     """Synthetic-event metadata for a watch/completion notification: routing pins, proof ids,
     automation identities, and the local async-result card."""
     metadata: dict[str, Any] = {"notification_origin": "process_registry_synthetic"}
+    if steer_requested(evt):
+        # Armed notify='steer': the admitted row may take a running turn at a tool-batch boundary under
+        # the process-notice marker (gateway.process_notice_steer). Recorded for audit, not a trust input.
+        metadata["process_notice_steer"] = True
     session_key = str(evt.get("session_key") or "").strip()
     from agent.notification_presentation import diagnostic_process_event
     if diagnostic_process_event(evt):
@@ -1794,6 +1799,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             "started_at": getattr(session, "started_at", None),
             "command": _redact_gateway_user_facing_secrets(_command),
             "exit_code": session.exit_code,
+            # ``steer`` only when the process was armed with notify='steer' (see gateway.process_notice_steer).
+            "notify_mode": "steer" if getattr(session, "notify_steer", False) else "",
             "completion_reason": getattr(session, "completion_reason", "exited"),
             "termination_source": getattr(session, "termination_source", ""),
             "output": _redact_gateway_user_facing_secrets(_out),

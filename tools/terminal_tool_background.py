@@ -154,6 +154,7 @@ def spawn_background_process(
     session_key: str, workdir: Optional[str], cwd: str, effective_pty: bool,
     cwd_key: Optional[str] = None,
     notify_on_complete: bool, watch_patterns: Optional[list[str]], approval_note: Optional[str],
+    notify_steer: bool = False,
     completion_output_chars: int = 0,
     pty_disabled_reason: Optional[str],
     heartbeat_seconds: int = 0,
@@ -221,6 +222,10 @@ def spawn_background_process(
         if notify_on_complete:
             proc_session.notify_on_complete = True
             result_data["notify_on_complete"] = True
+            if notify_steer:
+                # Opt-in per process: the completion may land mid-turn under the process-notice marker.
+                proc_session.notify_steer = True
+                result_data["notify_mode"] = "steer"
             if completion_output_chars:
                 proc_session.completion_output_chars = int(completion_output_chars)
             if proc_session.watcher_platform:

@@ -873,7 +873,7 @@ _LEAN_USER_MESSAGES_HEADING = "## User Messages (verbatim, newest first)"
 _LEAN_RECOVERY_HEADING = "## Context Recovery"
 _SYNTHETIC_USER_ROW_PREFIXES = (
     "[System:", "[CONTEXT", "[PRIOR CONTEXT", "[IMPORTANT: Background", "[Your active task list",
-    "[Planning state preserved", "[ASYNC DELEGATION", "[OUT-OF-BAND", "Cronjob Response:",
+    "[Planning state preserved", "[ASYNC DELEGATION", "[OUT-OF-BAND", "[BACKGROUND PROCESS NOTICE", "Cronjob Response:",
 )
 
 
