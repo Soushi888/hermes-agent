@@ -438,6 +438,11 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
                         help="Include archived tasks")
     p_list.add_argument("--json", action="store_true")
     p_list.add_argument(
+        "--links",
+        action="store_true",
+        help="With --json, add direct parents/children ids to each task",
+    )
+    p_list.add_argument(
         "--sort",
         default=None,
         choices=sorted(kb.VALID_SORT_ORDERS.keys()),
@@ -1592,7 +1597,13 @@ def _cmd_list(args: argparse.Namespace) -> int:
             current_step_key=args.current_step_key,
         )
     if getattr(args, "json", False):
-        print(json.dumps([_task_to_dict(t) for t in tasks], indent=2, ensure_ascii=False))
+        rows = [_task_to_dict(t) for t in tasks]
+        if getattr(args, "links", False) and rows:
+            with kb.connect_closing() as conn:
+                links = kb.task_links_bulk(conn, [r["id"] for r in rows])
+            for row in rows:
+                row.update(links[row["id"]])
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
         return 0
     # Passive discoverability: when the user has multiple boards, surface
     # which one they're looking at in the list header. Single-board users
