@@ -108,6 +108,16 @@ def _steer_process_tickets(agent) -> set:
     return vars(agent).setdefault("_steer_process_ticket_set", set())
 
 
+def _release_drained_process_tickets(agent, parts: list) -> set:
+    """A drain empties the buffer, so no process-notice ticket stays buffered: the set is cleared and the kinds
+    of the tickets this drain took are kept only for a requeue of the same text (``requeue_drained_steer``)."""
+    process = _steer_process_tickets(agent)
+    released = {ticket for ticket, _ in parts if ticket is not None and ticket in process}
+    process.clear()
+    agent._steer_last_drain_process = released
+    return released
+
+
 def _steer_fates(agent) -> dict:
     """``{ticket: consumed}`` for ticketed steers that left the buffer: True when a drain handed the text
     to the turn, False when it was dropped unread. ``withdraw_steer`` reads each one once."""
@@ -116,13 +126,17 @@ def _steer_fates(agent) -> dict:
 
 def requeue_drained_steer(agent, steer_text: str) -> None:
     """Put drained steer text back (nothing took it). When it is the last drain's text, its parts go back
-    with their tickets, so a transfer in it reads unconsumed again."""
+    with their tickets, and each process-notice ticket regains its kind (the drain released it).
+
+    A requeued part is no longer a fate the turn consumed, so its fate is forgotten too."""
     with _ic_lock(agent, "_pending_steer_lock"):
         drained, parts = vars(agent).pop("_steer_last_drain", (None, None))
+        released = vars(agent).pop("_steer_last_drain_process", set())
         if drained != steer_text or not parts:
             parts = [(None, steer_text)]
         for ticket, _ in parts:
             _steer_fates(agent).pop(ticket, None)
+        _steer_process_tickets(agent).update(ticket for ticket, _ in parts if ticket in released)
         _set_steer_parts(agent, _steer_parts(agent) + parts)
 
 
@@ -427,6 +441,7 @@ class InterruptControlMixin:
                 if ticket is not None:
                     _steer_fates(self)[ticket] = True
             self._steer_last_drain = (text, parts)  # requeue_drained_steer restores its tickets
+            _release_drained_process_tickets(self, parts)
         return text
 
     def _drain_pending_steer_rows(self) -> list:
@@ -438,12 +453,14 @@ class InterruptControlMixin:
             parts = _steer_parts(self)
             _set_steer_parts(self, [])
             process = _steer_process_tickets(self)
+            kinds = [("process" if ticket is not None and ticket in process else "user", part_text)
+                     for ticket, part_text in parts]
             for ticket, _ in parts:
                 if ticket is not None:
                     _steer_fates(self)[ticket] = True
             self._steer_last_drain = (text, parts)
-        return [("process" if ticket is not None and ticket in process else "user", part_text)
-                for ticket, part_text in parts]
+            _release_drained_process_tickets(self, parts)
+        return kinds
 
     def _drain_leftover_steer(self) -> Optional[str]:
         """The turn finalizer's drain: return and clear the ticketless steers (they become the next user
