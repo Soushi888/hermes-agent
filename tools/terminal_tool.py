@@ -1577,6 +1577,7 @@ def terminal_tool(
     pty: bool = False,
     notify_on_complete: bool = False,
     watch_patterns: Optional[list[str]] = None,
+    notify_steer: bool = False,
     _host_local: bool = False,
     _completion_output_chars: int = 0,
     heartbeat: int = 0,
@@ -1680,6 +1681,7 @@ def terminal_tool(
                     task_id=task_id, session_key=session_key, cwd_key=cwd_key, workdir=workdir, cwd=cwd,
                     mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd,
                     effective_pty=pty and not pty_disabled, notify_on_complete=notify_on_complete,
+                    notify_steer=notify_steer and notify_on_complete,
                     watch_patterns=watch_patterns, approval_note=verdict.note,
                     pty_disabled_reason=_PTY_DISABLED_REASON if pty_disabled else None,
                     completion_output_chars=_completion_output_chars,
@@ -1746,9 +1748,10 @@ TERMINAL_SCHEMA = {
                 "default": False
             },
             "notify": {
-                "description": "With background=true. true: one notification on exit; use it for anything that ends (builds, tests, deploys), or the job runs silently. ['pattern', ...]: notify when a line matches, only for one-shot readiness on processes that never exit; rate-limited. Omit for servers/daemons.",
+                "description": "With background=true. true: one notification on exit; use it for anything that ends (builds, tests, deploys), or the job runs silently. 'steer': like true, but the exit notice lands in your running turn at the next tool-batch boundary (marked as a background process notice, not a user message) instead of after the turn ends; an idle session gets a normal new turn. ['pattern', ...]: notify when a line matches, only for one-shot readiness on processes that never exit; rate-limited. Omit for servers/daemons.",
                 "anyOf": [
                     {"type": "boolean"},
+                    {"type": "string", "enum": ["steer"]},
                     {"type": "array", "items": {"type": "string"}}
                 ]
             },
@@ -1820,6 +1823,7 @@ def _handle_terminal(args, **kw):
                 "process is awaited inline and has nothing to persist). Retry as "
                 "terminal(command=..., background=true, persist_on_release=true)."
             )
+    notify_steer = False
     if notify is not None:
         if isinstance(notify, bool):
             notify_on_complete = notify
@@ -1827,10 +1831,17 @@ def _handle_terminal(args, **kw):
         elif isinstance(notify, list):
             watch_patterns = notify
             notify_on_complete = False
+        elif notify == "steer":
+            # Opt-in per process: notify on exit, and the completion lands in a running turn at its next
+            # tool-batch boundary (as a background process notice, never a user message) instead of
+            # waiting for the turn to end. An idle agent gets exactly notify=true's new turn.
+            notify_on_complete = True
+            notify_steer = True
+            watch_patterns = None
         else:
             return tool_error(
-                "notify must be true/false (notify on exit) or a list of "
-                "strings (notify on output pattern match)."
+                "notify must be true/false (notify on exit), 'steer' (notify on exit, delivered mid-turn "
+                "as a background process notice), or a list of strings (notify on output pattern match)."
             )
     if heartbeat:
         notify_on_complete = True  # the heartbeat rides the completion delivery path
@@ -1843,6 +1854,7 @@ def _handle_terminal(args, **kw):
         workdir=args.get("workdir"),
         pty=args.get("pty", False),
         notify_on_complete=notify_on_complete,
+        notify_steer=notify_steer,
         watch_patterns=watch_patterns,
         heartbeat=heartbeat,
         persist_on_release=persist_on_release,

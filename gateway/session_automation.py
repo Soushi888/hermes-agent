@@ -11,6 +11,7 @@ import re
 
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.process_notice_steer import steer_requested
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
@@ -99,7 +100,20 @@ async def admit_process_notice(runner, authority, adapter, event, evt):
     async with _heartbeat_lock(runner):
         receipt = await _admit_folded_completion(authority, adapter, event, evt, identity)
         await withdraw_process_ticks(runner, evt)
-        return receipt
+    if steer_requested(evt) and getattr(receipt, "status", None) == "queued":
+        await _steer_admitted_completion(authority, receipt, event)
+    return receipt
+
+
+async def _steer_admitted_completion(authority, receipt, event):
+    """A ``notify='steer'`` completion takes the running turn at its next tool-batch boundary when one is
+    running; otherwise the admitted row stays queued and runs as a normal turn, exactly like notify=true.
+    A failure leaves the row queued (never lost), and the turn never sees a half-transferred notice."""
+    from gateway.process_notice_steer import transfer_admitted_notice
+    try:
+        await transfer_admitted_notice(authority, receipt.ref, receipt.admission_id, event.text)
+    except Exception:
+        logger.warning("Process notice steer failed; admission %s stays queued", receipt.admission_id, exc_info=True)
 
 
 async def _admit_folded_completion(authority, adapter, event, evt, identity):

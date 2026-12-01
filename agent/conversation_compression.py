@@ -2107,6 +2107,13 @@ def _is_real_user_message(message: Any) -> bool:
         return False
     if is_user_role_scaffolding(message) or not _message_text(message).strip():
         return False
+    # A background-process notice is tool-output-grade data, never the user's own intent. A batch row
+    # that also carries a real steer block still counts (its user marker is the intent).
+    text = _message_text(message)
+    process_open, _ = _process_notice_markers()
+    user_open, _ = _steer_markers()
+    if process_open in text and user_open not in text:
+        return False
     from agent.context_compressor import ContextCompressor
     return not ContextCompressor._is_synthetic_compression_user_turn(message)
 
@@ -2124,15 +2131,54 @@ def _steer_markers() -> tuple[str, str]:
         return _STEER_FALLBACK_OPEN, _STEER_FALLBACK_CLOSE
 
 
+_PROCESS_NOTICE_OPEN = "[BACKGROUND PROCESS NOTICE"
+_PROCESS_NOTICE_CLOSE = "[/BACKGROUND PROCESS NOTICE]"
+
+
+def _process_notice_markers() -> tuple[str, str]:
+    """``(open, close)`` background-process-notice markers from prompt_builder, or stable fallbacks."""
+    try:
+        from agent.prompt_builder import PROCESS_NOTICE_MARKER_CLOSE, PROCESS_NOTICE_MARKER_OPEN
+        return PROCESS_NOTICE_MARKER_OPEN, PROCESS_NOTICE_MARKER_CLOSE
+    except Exception:
+        return _PROCESS_NOTICE_OPEN, _PROCESS_NOTICE_CLOSE
+
+
 def _message_contains_busy_steer(message: Any) -> bool:
-    """Return whether *message* carries a busy-steer marker.
+    """Return whether *message* carries a busy-steer marker (user steer or background process notice).
     Steer follow-ups are now their own ``role=user`` rows (caught by ``_is_real_user_message``); in
     transcripts persisted before that they ride inside ``role=tool`` results, so those still count."""
     text = _message_text(message)
     if not text:
         return False
     open_marker, close_marker = _steer_markers()
-    return open_marker in text and close_marker in text
+    if open_marker in text and close_marker in text:
+        return True
+    process_open, process_close = _process_notice_markers()
+    return process_open in text and process_close in text
+
+
+def _extract_process_notice_texts(message: Any) -> list[str]:
+    """Every background-process-notice block inside *message*, in order (empty when none)."""
+    text = _message_text(message)
+    if not text:
+        return []
+    open_marker, close_marker = _process_notice_markers()
+    out: list[str] = []
+    cursor = 0
+    while True:
+        start = text.find(open_marker, cursor)
+        if start == -1:
+            break
+        start += len(open_marker)
+        end = text.find(close_marker, start)
+        if end == -1:
+            break
+        block = text[start:end].strip()
+        if block:
+            out.append(block)
+        cursor = end + len(close_marker)
+    return out
 
 
 def _extract_steer_text_from_message(message: Any) -> Optional[str]:

@@ -583,6 +583,9 @@ class ProcessSession:
     # session was closed at a user boundary (/new) instead of injecting into the NEW one.
     parent_session_id: str = ""
     notify_on_complete: bool = False            # Queue agent notification on exit
+    # Armed with notify='steer': the completion lands in a running turn at a tool-batch boundary under the
+    # process-notice marker instead of waiting for the turn to end. Idle agents get a normal turn.
+    notify_steer: bool = False
     completion_output_chars: int = 0            # Output chars the completion carries; 0 = COMPLETION_OUTPUT_CHARS
     watch_patterns: list[str] = field(default_factory=list)
     heartbeat_seconds: int = 0                  # 0 = off; else a "heartbeat" event every N s while running

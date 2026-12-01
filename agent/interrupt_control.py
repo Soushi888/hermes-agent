@@ -102,6 +102,12 @@ def _set_steer_parts(agent, parts: list) -> None:
     agent._pending_steer = "\n".join(text for _, text in parts) or None
 
 
+def _steer_process_tickets(agent) -> set:
+    """Tickets of the buffered steers that are background-process notices (kind ``process``); every
+    other ticketed or ticketless steer is a user steer."""
+    return vars(agent).setdefault("_steer_process_ticket_set", set())
+
+
 def _steer_fates(agent) -> dict:
     """``{ticket: consumed}`` for ticketed steers that left the buffer: True when a drain handed the text
     to the turn, False when it was dropped unread. ``withdraw_steer`` reads each one once."""
@@ -320,6 +326,22 @@ class InterruptControlMixin:
         self._turn_user_intervened = True
         return True
 
+    def steer_process_notice(self, text: str, *, ticket) -> bool:
+        """Queue a background-process completion armed with ``notify='steer'`` for the next tool-batch
+        boundary, under the process-notice marker (never the user marker). ``ticket`` is the admission
+        id and is required: a ticketed part is never promoted to the next user turn by the finalizer
+        (``_drain_leftover_steer`` keeps it buffered) and settlement withdraws it back to its own queue
+        place when no drain consumed it. Unlike ``steer()`` it does not mark the turn user-intervened."""
+        if ticket is None:
+            raise ValueError("a process-notice steer needs the admission id as its ticket")
+        if not text or not text.strip():
+            return False
+        cleaned = text.strip()
+        with _ic_lock(self, "_pending_steer_lock"):
+            _set_steer_parts(self, _steer_parts(self) + [(ticket, cleaned)])
+            _steer_process_tickets(self).add(ticket)
+        return True
+
     def redirect(self, text: str) -> bool:
         """Redirect the active turn without converting it into a new task: during a model request only that
         request is cancelled (completed messages kept, partial reasoning becomes assistant context, the
@@ -407,6 +429,22 @@ class InterruptControlMixin:
             self._steer_last_drain = (text, parts)  # requeue_drained_steer restores its tickets
         return text
 
+    def _drain_pending_steer_rows(self) -> list:
+        """Like ``_drain_pending_steer`` but per part: ``[(kind, text)]`` in arrival order, kind being
+        ``"user"`` or ``"process"``, so a batch row can give each its own marker. Empty when nothing is
+        pending. Requeue and fate bookkeeping are the same as ``_drain_pending_steer``."""
+        with _ic_lock(self, "_pending_steer_lock"):
+            text = _ic_slot(self, "_pending_steer_lock", "_pending_steer")
+            parts = _steer_parts(self)
+            _set_steer_parts(self, [])
+            process = _steer_process_tickets(self)
+            for ticket, _ in parts:
+                if ticket is not None:
+                    _steer_fates(self)[ticket] = True
+            self._steer_last_drain = (text, parts)
+        return [("process" if ticket is not None and ticket in process else "user", part_text)
+                for ticket, part_text in parts]
+
     def _drain_leftover_steer(self) -> Optional[str]:
         """The turn finalizer's drain: return and clear the ticketless steers (they become the next user
         turn) and keep each ticketed one buffered. A transfer is never a follow-up a restart may discard:
@@ -422,6 +460,7 @@ class InterruptControlMixin:
         stays, whatever its text) or dropped unread; False once a drain consumed it, or for an unknown one."""
         if ticket is None:
             return False
+        _steer_process_tickets(self).discard(ticket)
         with _ic_lock(self, "_pending_steer_lock"):
             parts = _steer_parts(self)
             kept = [part for part in parts if part[0] != ticket]
