@@ -3496,6 +3496,36 @@ def child_ids(conn: sqlite3.Connection, task_id: str) -> list[str]:
     return [r["child_id"] for r in rows]
 
 
+def task_links_bulk(
+    conn: sqlite3.Connection, task_ids: Iterable[str]
+) -> dict[str, dict[str, list[str]]]:
+    """Direct parents and children for many tasks in a single query.
+
+    Returns ``{task_id: {"parents": [...], "children": [...]}}`` with an
+    entry for every requested id (empty lists when a task has no links).
+    """
+    ids = list(dict.fromkeys(task_ids))
+    result: dict[str, dict[str, list[str]]] = {
+        i: {"parents": [], "children": []} for i in ids
+    }
+    if not ids:
+        return result
+    rows = conn.execute(
+        "SELECT child_id AS task_id, parent_id AS other, 'parents' AS kind "
+        "FROM task_links WHERE child_id IN (SELECT value FROM json_each(?)) "
+        "UNION ALL "
+        "SELECT parent_id, child_id, 'children' "
+        "FROM task_links WHERE parent_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(ids), json.dumps(ids)),
+    ).fetchall()
+    for r in rows:
+        result[r["task_id"]][r["kind"]].append(r["other"])
+    for entry in result.values():
+        entry["parents"].sort()
+        entry["children"].sort()
+    return result
+
+
 def parent_results(conn: sqlite3.Connection, task_id: str) -> list[tuple[str, Optional[str]]]:
     """Return ``(parent_id, result)`` for every done parent of ``task_id``."""
     rows = conn.execute(
