@@ -190,6 +190,7 @@ def test_set_model_is_refused_to_a_reader(home, monkeypatch):
     monkeypatch.setenv("HERMES_KANBAN_ROLE", "reader")
     before = kc.run_slash(B + f"show {home['card']} --json")
     out = kc.run_slash(B + f"set-model {home['card']} some-model")
-    # Not in the CLI's fast-fail list: the fence in kanban_db refuses it.
-    assert "readers cannot mutate" in out, out
+    # A write: the CLI fails fast with the short message, not the fence's traceback.
+    assert out.strip().startswith("kanban: readers cannot mutate"), out
+    assert "Traceback" not in out and len(out.strip().splitlines()) == 1, out
     assert kc.run_slash(B + f"show {home['card']} --json") == before
