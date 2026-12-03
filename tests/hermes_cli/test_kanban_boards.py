@@ -49,10 +49,13 @@ def fresh_home(tmp_path, monkeypatch):
     for var in (
         "HERMES_KANBAN_DB",
         "HERMES_KANBAN_WORKSPACES_ROOT",
-        "HERMES_KANBAN_HOME",
         "HERMES_KANBAN_BOARD",
     ):
         monkeypatch.delenv(var, raising=False)
+    # Pin the Kanban root too. HERMES_HOME alone is not enough: when tmp_path lies under ~/.hermes (a Hermes
+    # session sets TMPDIR to ~/.hermes/cache/scratch), get_default_hermes_root() treats it as a profile of
+    # the real home and returns ~/.hermes, so the tests wrote boards into the real store (2026-12-01).
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(home))
     # Also reset hermes_constants cache so get_default_hermes_root() re-reads.
     try:
         import hermes_constants
@@ -473,6 +476,10 @@ def _cli(args: list[str], env_extra: dict | None = None) -> subprocess.Completed
     env["PYTHONPATH"] = str(_WORKTREE)
     if env_extra:
         env.update(env_extra)
+    # The subprocess resolves the Kanban root like fresh_home does: pin it to the test's HERMES_HOME, or a
+    # tmp_path under ~/.hermes sends every board it creates to the real store (see fresh_home).
+    if env.get("HERMES_HOME"):
+        env["HERMES_KANBAN_HOME"] = env["HERMES_HOME"]
     return subprocess.run(
         [sys.executable, "-m", "hermes_cli.main", "kanban"] + args,
         env=env,
@@ -484,6 +491,18 @@ def _cli(args: list[str], env_extra: dict | None = None) -> subprocess.Completed
 
 
 class TestCLI:
+    def test_cli_boards_land_under_the_test_home(self, tmp_path):
+        # Regression for the 2026-12-01 leak: whatever TMPDIR is, a board the CLI creates lives under tmp_path.
+        env = {"HERMES_HOME": str(tmp_path)}
+        res = _cli(["boards", "create", "leakcheck"], env_extra=env)
+        assert res.returncode == 0, res.stderr
+        db_line = next(line for line in res.stdout.splitlines() if "DB path:" in line)
+        db_path = Path(db_line.split("DB path:", 1)[1].strip())
+        assert db_path.resolve().is_relative_to(tmp_path.resolve()), db_path
+
+    def test_fresh_home_pins_the_kanban_root(self, fresh_home):
+        assert kb.kanban_home().resolve() == fresh_home.resolve()
+
     def test_boards_list_default_only(self, tmp_path):
         env = {"HERMES_HOME": str(tmp_path)}
         res = _cli(["boards", "list", "--json"], env_extra=env)
