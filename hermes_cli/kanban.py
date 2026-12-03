@@ -1041,6 +1041,11 @@ def kanban_command(args: argparse.Namespace) -> int:
         # without ever reaching the repair path.
         if action == "repair":
             return _cmd_repair(args)
+        # The pure reads skip the auto-init: they open the DB read-only and answer
+        # "no tasks" for a board that does not exist yet, so they never write and
+        # work where writes are fenced (delegate_task children, read-only stores).
+        if action in _PURE_READ_ACTIONS:
+            return {"list": _cmd_list, "ls": _cmd_list, "show": _cmd_show}[action](args)
         try:
             kb.init_db()
         except Exception as exc:
@@ -1118,6 +1123,9 @@ def _profile_author() -> str:
     except Exception:
         return "user"
 
+
+# Subcommands that only read: they run on a read-only connection and skip the auto-init.
+_PURE_READ_ACTIONS: frozenset[str] = frozenset({"list", "ls", "show"})
 
 _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "init",
@@ -1217,7 +1225,9 @@ def _board_task_counts(slug: str) -> dict[str, int]:
         path = kb.kanban_db_path(board=slug)
         if not path.exists():
             return {}
-        with kb.connect_closing(board=slug) as conn:
+        with kb.connect_readonly_closing(board=slug) as conn:
+            if conn is None:
+                return {}
             rows = conn.execute(
                 "SELECT status, COUNT(*) AS n FROM tasks GROUP BY status"
             ).fetchall()
@@ -1581,11 +1591,11 @@ def _cmd_list(args: argparse.Namespace) -> int:
     assignee = args.assignee
     if args.mine and not assignee:
         assignee = _profile_author()
-    with kb.connect_closing() as conn:
-        # Cheap "mini-dispatch": recompute ready so list output reflects
-        # dependencies that may have cleared since the last dispatcher tick.
-        kb.recompute_ready(conn)
-        tasks = kb.list_tasks(
+    # A pure read (connect_readonly): list writes nothing, so every agent can run it,
+    # delegate_task children and read-only stores included. Promotion of todo cards
+    # is the writers' job (complete/unblock/link recompute it) and the dispatcher tick's.
+    with kb.connect_readonly_closing() as conn:
+        tasks = [] if conn is None else kb.list_tasks(
             conn,
             assignee=assignee,
             status=args.status,
@@ -1599,7 +1609,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         rows = [_task_to_dict(t) for t in tasks]
         if getattr(args, "links", False) and rows:
-            with kb.connect_closing() as conn:
+            with kb.connect_readonly_closing() as conn:
                 links = kb.task_links_bulk(conn, [r["id"] for r in rows])
             for row in rows:
                 row.update(links[row["id"]])
@@ -1636,8 +1646,8 @@ def _cmd_show(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    with kb.connect_closing() as conn:
-        task = kb.get_task(conn, args.task_id)
+    with kb.connect_readonly_closing() as conn:
+        task = None if conn is None else kb.get_task(conn, args.task_id)
         if not task:
             print(f"no such task: {args.task_id}", file=sys.stderr)
             return 1

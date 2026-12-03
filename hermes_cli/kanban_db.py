@@ -1392,6 +1392,78 @@ def _sqlite_connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def connect_readonly(
+    db_path: Optional[Path] = None,
+    *,
+    board: Optional[str] = None,
+) -> Optional[sqlite3.Connection]:
+    """Open an existing kanban DB for reading only, or ``None`` when it does not exist.
+
+    Unlike :func:`connect`, this writes nothing: no directory, no init lock, no
+    writability preflight, no schema or migration, no WAL/journal pragma. The
+    file is opened with ``mode=ro`` and ``PRAGMA query_only=ON``, so a read
+    path built on it cannot promote, repair or touch a board by accident. It
+    serves the readers (``list``, ``show``, ``boards list``): they must work for
+    every agent, including delegate_task children whose writes are fenced, and
+    on a store mounted read-only. Promotion of ``todo`` cards stays with the
+    writers that change a dependency and with the dispatcher tick.
+    """
+    path = db_path if db_path is not None else kanban_db_path(board=board)
+    if not path.exists():
+        return None
+    from hermes_cli.sqlite_safe_read import connect_tracked
+
+    busy_timeout_ms = _resolve_busy_timeout_ms()
+
+    def _open(params: str) -> sqlite3.Connection:
+        conn = connect_tracked(
+            f"{path.resolve().as_uri()}?{params}",
+            tracking_path=path,
+            connect_fn=lambda target, **kw: sqlite3.connect(target, uri=True, **kw),
+            isolation_level=None,
+            timeout=busy_timeout_ms / 1000.0,
+        )
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()  # opens the file now, not mid-read
+        except Exception:
+            conn.close()
+            raise
+        return conn
+
+    try:
+        return _open("mode=ro")
+    except sqlite3.OperationalError as exc:
+        # A WAL database whose -shm sidecar is absent, in a folder this process cannot write (a store
+        # mounted read-only): SQLite would have to create -shm to read it. With no -wal file either,
+        # every committed page is in the main file, so it is read as immutable. Limit: a writer outside
+        # this process that starts and checkpoints during the read is not seen and not locked out.
+        wal = path.with_name(path.name + "-wal")
+        if "readonly" not in str(exc) or wal.exists():
+            raise
+        return _open("mode=ro&immutable=1")
+
+
+@contextlib.contextmanager
+def connect_readonly_closing(
+    db_path: Optional[Path] = None,
+    *,
+    board: Optional[str] = None,
+):
+    """:func:`connect_readonly` that always closes; yields ``None`` when the DB does not exist."""
+    conn = connect_readonly(db_path=db_path, board=board)
+    try:
+        yield conn
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 @contextlib.contextmanager
 def _cross_process_init_lock(path: Path):
     """Serialize first-connect WAL/schema/integrity setup across processes.
