@@ -499,14 +499,16 @@ def _handle_list(args: dict, **kw) -> str:
         return tool_error(f"limit must be <= {KANBAN_LIST_MAX_LIMIT}")
     board = args.get("board")
     try:
-        kb, conn = _connect(board=board)
+        from hermes_cli import kanban_db as kb
+        # A pure read, like the CLI's list: no recompute_ready, no init, read-only connection.
+        # Promotion stays with the writers and the dispatcher tick; "promoted" is kept in the
+        # answer for callers that read it, and is always 0 now.
+        conn = kb.connect_readonly(board=board)
+        promoted = 0
         try:
-            # Match CLI list: dependencies that cleared since the last
-            # dispatcher tick should be visible to orchestrators immediately.
-            promoted = kb.recompute_ready(conn)
             # Fetch one extra row so model-facing output can report that
             # a bounded listing was truncated without dumping the board.
-            rows = kb.list_tasks(
+            rows = [] if conn is None else kb.list_tasks(
                 conn,
                 assignee=assignee,
                 status=status,
@@ -528,7 +530,8 @@ def _handle_list(args: dict, **kw) -> str:
                 "promoted": promoted,
             })
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
     except ValueError as e:
         return tool_error(f"kanban_list: {e}")
     except Exception as e:

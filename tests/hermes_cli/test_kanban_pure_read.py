@@ -110,3 +110,17 @@ def test_a_writer_still_promotes(board):
     # A dependency change through a writer recomputes readiness, so the board does not depend on reads.
     kc.run_slash(B + f"unlink {board['parent']} {board['child']}")
     assert _status(board["db"], board["child"]) == "ready"
+
+
+def test_the_kanban_list_tool_is_a_pure_read_too(board):
+    # The orchestrator's model tool reads the same way as the CLI: no promotion, no write.
+    from tools import kanban_tools as kt
+
+    kc.run_slash(B + "list --json")  # sidecars exist, as on a live store
+    db_sha = _sha(board["db"])
+    out = json.loads(kt._handle_list({"board": "work", "limit": 10}))
+    assert {t["id"] for t in out["tasks"]} == {board["parent"], board["child"]}
+    assert [t["status"] for t in out["tasks"] if t["id"] == board["child"]] == ["todo"]
+    assert out["promoted"] == 0
+    assert _sha(board["db"]) == db_sha
+    assert _status(board["db"], board["child"]) == "todo"
