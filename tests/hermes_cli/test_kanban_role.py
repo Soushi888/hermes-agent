@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -115,3 +116,80 @@ def test_the_kanban_list_tool_works_for_a_reader(home, monkeypatch):
     monkeypatch.setenv("HERMES_KANBAN_ROLE", "reader")
     out = json.loads(kt._handle_list({"board": "work", "limit": 10}))
     assert [t["title"] for t in out["tasks"]] == ["seed"]
+
+
+# Every read keeps working for a reader (pm review of #5: connect() ran the schema and migration pass, a write,
+# on the first access, so every read that went through connect() was refused). One case per read.
+READ_COMMANDS = [
+    "show {card}",
+    "stats",
+    "diagnostics",
+    "diag",
+    "attachments {card}",
+    "log {card}",
+    "runs {card}",
+    "context {card}",
+    "assignees",
+    "notify-list",
+    "list",
+    "role",
+]
+
+
+def _fresh_process_cache():
+    # A new process has not initialized the board yet: the first connect() is the one that migrated.
+    kb._INITIALIZED_PATHS.clear()
+
+
+@pytest.mark.parametrize("command", READ_COMMANDS)
+def test_every_cli_read_works_for_a_reader(home, monkeypatch, command):
+    _fresh_process_cache()
+    monkeypatch.setenv("HERMES_KANBAN_ROLE", "reader")
+    out = kc.run_slash(B + command.format(card=home["card"]))
+    assert "readers cannot mutate" not in out, out
+    assert "could not initialize" not in out, out
+    assert "Traceback" not in out, out
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("_handle_show", {"task_id": "{card}", "board": "work"}),
+    ("_handle_list", {"board": "work", "limit": 10}),
+    ("_handle_attachments", {"task_id": "{card}", "board": "work"}),
+])
+def test_every_read_tool_works_for_a_reader(home, monkeypatch, tool, args):
+    from tools import kanban_tools as kt
+
+    _fresh_process_cache()
+    monkeypatch.setenv("HERMES_KANBAN_ROLE", "reader")
+    out = json.loads(getattr(kt, tool)({k: v.format(card=home["card"]) if isinstance(v, str) else v for k, v in args.items()}))
+    assert "error" not in out, out
+
+
+def test_a_reader_connection_is_read_only_at_the_sqlite_level(home, monkeypatch):
+    _fresh_process_cache()
+    monkeypatch.setenv("HERMES_KANBAN_ROLE", "reader")
+    conn = kb.connect(board="work")
+    try:
+        assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute("UPDATE tasks SET title='raw write'")
+    finally:
+        conn.close()
+    assert _titles() == {"seed"}
+
+
+def test_a_reader_does_not_create_a_missing_board(home, monkeypatch):
+    _fresh_process_cache()
+    monkeypatch.setenv("HERMES_KANBAN_ROLE", "reader")
+    with pytest.raises(PermissionError, match="does not exist yet"):
+        kb.connect(board="nowhere")
+    assert not kb.board_dir("nowhere").exists()
+
+
+def test_set_model_is_refused_to_a_reader(home, monkeypatch):
+    monkeypatch.setenv("HERMES_KANBAN_ROLE", "reader")
+    before = kc.run_slash(B + f"show {home['card']} --json")
+    out = kc.run_slash(B + f"set-model {home['card']} some-model")
+    # Not in the CLI's fast-fail list: the fence in kanban_db refuses it.
+    assert "readers cannot mutate" in out, out
+    assert kc.run_slash(B + f"show {home['card']} --json") == before

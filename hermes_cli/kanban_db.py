@@ -2243,6 +2243,21 @@ def connect(
         path = db_path
     else:
         path = kanban_db_path(board=board)
+
+    # A reader opens the board read-only: no directory, no init lock, no schema or migration pass
+    # (those are writes, and the fence would refuse them on the first access), mode=ro and
+    # query_only=ON. Every read through connect() works for a reader; every write is refused by the
+    # fence in write_txn and, below it, by SQLite itself.
+    role, source = kanban_role()
+    if role == "reader":
+        conn = connect_readonly(db_path=path)
+        if conn is None:
+            raise PermissionError(
+                f"Kanban readers cannot mutate Kanban tasks or boards ({source}): "
+                f"{path} does not exist yet, and creating it is a write"
+            )
+        return conn
+
     path.parent.mkdir(parents=True, exist_ok=True)
 
     # Fast path: once THIS process has initialized this path, the expensive
