@@ -35,6 +35,33 @@ from hermes_cli import kanban_db as kb
 # Fixture
 # ---------------------------------------------------------------------------
 
+def _isolate_kanban(monkeypatch, home: Path) -> None:
+    """Point HERMES_HOME and the Kanban root at *home* and clear the other Kanban pins.
+
+    Pin the Kanban root too. HERMES_HOME alone is not enough: when it lies under ~/.hermes (a Hermes
+    session sets TMPDIR to ~/.hermes/cache/scratch, so tmp_path is there), get_default_hermes_root()
+    treats it as a profile of the real home and returns ~/.hermes, so the tests wrote boards into the
+    real store (2026-12-01).
+    """
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for var in (
+        "HERMES_KANBAN_DB",
+        "HERMES_KANBAN_WORKSPACES_ROOT",
+        "HERMES_KANBAN_BOARD",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(home))
+
+
+def _hermes_session(tmp_path: Path) -> tuple[Path, Path]:
+    """A fake HOME and, under its .hermes, the TMPDIR a Hermes session uses: the condition of the leak,
+    built by the test itself so the regression tests bite wherever they run (CI included)."""
+    fake_home = tmp_path / "fake-home"
+    scratch = fake_home / ".hermes" / "cache" / "scratch"
+    scratch.mkdir(parents=True)
+    return fake_home, scratch
+
+
 @pytest.fixture
 def fresh_home(tmp_path, monkeypatch):
     """Isolated HERMES_HOME with no prior kanban state.
@@ -45,17 +72,7 @@ def fresh_home(tmp_path, monkeypatch):
     """
     home = tmp_path / "hermes_home"
     home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    for var in (
-        "HERMES_KANBAN_DB",
-        "HERMES_KANBAN_WORKSPACES_ROOT",
-        "HERMES_KANBAN_BOARD",
-    ):
-        monkeypatch.delenv(var, raising=False)
-    # Pin the Kanban root too. HERMES_HOME alone is not enough: when tmp_path lies under ~/.hermes (a Hermes
-    # session sets TMPDIR to ~/.hermes/cache/scratch), get_default_hermes_root() treats it as a profile of
-    # the real home and returns ~/.hermes, so the tests wrote boards into the real store (2026-12-01).
-    monkeypatch.setenv("HERMES_KANBAN_HOME", str(home))
+    _isolate_kanban(monkeypatch, home)
     # Also reset hermes_constants cache so get_default_hermes_root() re-reads.
     try:
         import hermes_constants
@@ -492,16 +509,30 @@ def _cli(args: list[str], env_extra: dict | None = None) -> subprocess.Completed
 
 class TestCLI:
     def test_cli_boards_land_under_the_test_home(self, tmp_path):
-        # Regression for the 2026-12-01 leak: whatever TMPDIR is, a board the CLI creates lives under tmp_path.
-        env = {"HERMES_HOME": str(tmp_path)}
+        # Regression for the 2026-12-01 leak, in the leak's own condition: HOME is a fake home and the test's
+        # HERMES_HOME lies under its .hermes, as in a Hermes session. Without the pin, the board lands in
+        # <fake home>/.hermes/kanban, outside the test's home.
+        fake_home, scratch = _hermes_session(tmp_path)
+        test_home = scratch / "test-home"
+        test_home.mkdir()
+        env = {"HOME": str(fake_home), "TMPDIR": str(scratch), "HERMES_HOME": str(test_home)}
         res = _cli(["boards", "create", "leakcheck"], env_extra=env)
         assert res.returncode == 0, res.stderr
         db_line = next(line for line in res.stdout.splitlines() if "DB path:" in line)
         db_path = Path(db_line.split("DB path:", 1)[1].strip())
-        assert db_path.resolve().is_relative_to(tmp_path.resolve()), db_path
+        assert db_path.resolve().is_relative_to(test_home.resolve()), db_path
+        assert not (fake_home / ".hermes" / "kanban").exists()
 
-    def test_fresh_home_pins_the_kanban_root(self, fresh_home):
-        assert kb.kanban_home().resolve() == fresh_home.resolve()
+    def test_the_fixture_isolation_pins_the_kanban_root(self, tmp_path, monkeypatch):
+        # The same condition in process: Path.home() is the fake home, the test's home lies under its .hermes.
+        fake_home, scratch = _hermes_session(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: fake_home)
+        monkeypatch.setenv("TMPDIR", str(scratch))
+        test_home = scratch / "test-home"
+        test_home.mkdir()
+        _isolate_kanban(monkeypatch, test_home)
+        assert kb.kanban_home().resolve() == test_home.resolve()
+        assert kb.boards_root().resolve().is_relative_to(test_home.resolve())
 
     def test_boards_list_default_only(self, tmp_path):
         env = {"HERMES_HOME": str(tmp_path)}
