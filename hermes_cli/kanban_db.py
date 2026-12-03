@@ -138,6 +138,52 @@ _IS_WINDOWS = sys.platform == "win32"
 KANBAN_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024
 
 
+KANBAN_ROLES: tuple[str, ...] = ("orchestrator", "worker", "reader")
+KANBAN_UNMARKED_ROLES: tuple[str, ...] = ("writer", "reader")
+
+
+def _unmarked_role_setting() -> str:
+    """``kanban.unmarked_role`` from config.yaml: ``writer`` (default) or ``reader``.
+
+    The progressive rollout (Soushi, Q14): a session with no role marker writes while
+    harnesses are still being configured; once every harness that must write carries
+    ``HERMES_KANBAN_ROLE``, the owner flips this to ``reader``. Any other value, or an
+    unreadable config, keeps ``writer``: the switch only ever narrows on purpose.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        value = str(((load_config_readonly() or {}).get("kanban") or {}).get("unmarked_role") or "writer")
+    except Exception:
+        return "writer"
+    value = value.strip().lower()
+    return value if value in KANBAN_UNMARKED_ROLES else "writer"
+
+
+def kanban_role() -> tuple[str, str]:
+    """The caller's Kanban role and where it came from: ``(role, source)``.
+
+    ``HERMES_KANBAN_ROLE`` (orchestrator, worker, reader) wins; an unknown value reads
+    as ``reader`` so a typo never grants writes. A dispatched worker, pinned to its
+    board by ``HERMES_KANBAN_DB``, is a ``worker``. Otherwise the session is unmarked
+    and ``kanban.unmarked_role`` decides: ``unmarked`` (writes) or ``reader``.
+    """
+    raw = os.environ.get("HERMES_KANBAN_ROLE", "").strip().lower()
+    if raw:
+        if raw in KANBAN_ROLES:
+            return raw, "HERMES_KANBAN_ROLE"
+        return "reader", f"HERMES_KANBAN_ROLE={raw!r} is not a role ({', '.join(KANBAN_ROLES)})"
+    if os.environ.get("HERMES_KANBAN_DB", "").strip():
+        return "worker", "HERMES_KANBAN_DB pin"
+    if _unmarked_role_setting() == "reader":
+        return "reader", "unmarked, kanban.unmarked_role=reader"
+    return "unmarked", "unmarked, kanban.unmarked_role=writer"
+
+
+def kanban_role_may_write() -> bool:
+    return kanban_role()[0] != "reader"
+
+
 def _assert_not_delegated_child_mutation() -> None:
     """Reject Kanban state mutations from ``delegate_task`` child contexts.
 
@@ -158,6 +204,12 @@ def _assert_not_delegated_child_mutation() -> None:
     if delegated:
         raise PermissionError(
             "delegate_task child contexts cannot mutate Kanban tasks or boards"
+        )
+    role, source = kanban_role()
+    if role == "reader":
+        raise PermissionError(
+            f"Kanban readers cannot mutate Kanban tasks or boards ({source}); "
+            "orchestrators write: set HERMES_KANBAN_ROLE=orchestrator"
         )
 
 
@@ -2191,6 +2243,21 @@ def connect(
         path = db_path
     else:
         path = kanban_db_path(board=board)
+
+    # A reader opens the board read-only: no directory, no init lock, no schema or migration pass
+    # (those are writes, and the fence would refuse them on the first access), mode=ro and
+    # query_only=ON. Every read through connect() works for a reader; every write is refused by the
+    # fence in write_txn and, below it, by SQLite itself.
+    role, source = kanban_role()
+    if role == "reader":
+        conn = connect_readonly(db_path=path)
+        if conn is None:
+            raise PermissionError(
+                f"Kanban readers cannot mutate Kanban tasks or boards ({source}): "
+                f"{path} does not exist yet, and creating it is a write"
+            )
+        return conn
+
     path.parent.mkdir(parents=True, exist_ok=True)
 
     # Fast path: once THIS process has initialized this path, the expensive

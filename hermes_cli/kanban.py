@@ -767,6 +767,14 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
     )
     p_stats.add_argument("--json", action="store_true")
 
+    # --- role (who may write; a pure read) ---
+    p_role = sub.add_parser(
+        "role",
+        help="Print this caller's Kanban role (orchestrator, worker, reader or unmarked) "
+             "and where it comes from",
+    )
+    p_role.add_argument("--json", action="store_true")
+
     # --- notify subscribe / list / remove ---
     p_nsub = sub.add_parser(
         "notify-subscribe",
@@ -991,6 +999,15 @@ def kanban_command(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    if _is_cli_mutation(args):
+        role, source = kb.kanban_role()
+        if role == "reader":
+            print(
+                f"kanban: readers cannot mutate Kanban tasks or boards ({source}); "
+                "orchestrators write: set HERMES_KANBAN_ROLE=orchestrator",
+                file=sys.stderr,
+            )
+            return 1
 
     # Board-management commands operate on board metadata and the persisted
     # current-board pointer itself. They must ignore the shared `--board`
@@ -1045,7 +1062,7 @@ def kanban_command(args: argparse.Namespace) -> int:
         # "no tasks" for a board that does not exist yet, so they never write and
         # work where writes are fenced (delegate_task children, read-only stores).
         if action in _PURE_READ_ACTIONS:
-            return {"list": _cmd_list, "ls": _cmd_list, "show": _cmd_show}[action](args)
+            return {"list": _cmd_list, "ls": _cmd_list, "show": _cmd_show, "role": _cmd_role}[action](args)
         try:
             kb.init_db()
         except Exception as exc:
@@ -1125,7 +1142,7 @@ def _profile_author() -> str:
 
 
 # Subcommands that only read: they run on a read-only connection and skip the auto-init.
-_PURE_READ_ACTIONS: frozenset[str] = frozenset({"list", "ls", "show"})
+_PURE_READ_ACTIONS: frozenset[str] = frozenset({"list", "ls", "show", "role"})
 
 _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "init",
@@ -1156,6 +1173,7 @@ _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "specify",
     "decompose",
     "gc",
+    "set-model",
 })
 
 _DELEGATED_CHILD_DENIED_BOARD_ACTIONS: frozenset[str] = frozenset({
@@ -1171,13 +1189,27 @@ _DELEGATED_CHILD_DENIED_BOARD_ACTIONS: frozenset[str] = frozenset({
 })
 
 
-def _is_delegated_child_cli_mutation(args: argparse.Namespace) -> bool:
+def _is_cli_mutation(args: argparse.Namespace) -> bool:
+    """The CLI actions that write: refused to delegate_task children and to readers."""
     action = getattr(args, "kanban_action", None)
     if action == "boards":
         boards_action = getattr(args, "boards_action", None) or "list"
-        if boards_action not in _DELEGATED_CHILD_DENIED_BOARD_ACTIONS:
-            return False
-    elif action not in _DELEGATED_CHILD_DENIED_ACTIONS:
+        return boards_action in _DELEGATED_CHILD_DENIED_BOARD_ACTIONS
+    return action in _DELEGATED_CHILD_DENIED_ACTIONS
+
+
+def _cmd_role(args: argparse.Namespace) -> int:
+    role, source = kb.kanban_role()
+    may_write = role != "reader"
+    if getattr(args, "json", False):
+        print(json.dumps({"role": role, "source": source, "may_write": may_write}))
+    else:
+        print(f"{role} ({source}): {'reads and writes' if may_write else 'reads only'}")
+    return 0
+
+
+def _is_delegated_child_cli_mutation(args: argparse.Namespace) -> bool:
+    if not _is_cli_mutation(args):
         return False
     try:
         from agent.delegation_context import is_delegated_child_process_context
