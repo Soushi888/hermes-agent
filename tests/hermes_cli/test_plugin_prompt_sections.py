@@ -88,3 +88,35 @@ def test_render_fails_open_for_callback_failure_wrong_type_and_aggregate_budget(
     assert "plugin exploded" in caplog.text
     assert "returned dict, not str" in caplog.text
     assert "aggregate" in caplog.text
+
+
+def test_large_opt_in_section_renders_and_restores_from_persisted_prompt():
+    from agent.system_prompt import _restore_plugin_prompt_sections
+    from hermes_cli.plugins import format_system_prompt_sections
+
+    manager = PluginManager()
+    body = "c" * 30_000
+    _context(manager).register_system_prompt_section("example.constitution", body, max_chars=40_000)
+
+    rendered = manager.render_system_prompt_sections({})
+    assert [(item.id, item.content) for item in rendered] == [("example.constitution", body)]
+
+    prompt = format_system_prompt_sections(rendered) + "\n\nConversation started: today"
+    restored = _restore_plugin_prompt_sections(prompt)
+    assert [(item.id, item.content) for item in restored] == [("example.constitution", body)]
+
+
+def test_skipped_section_warning_names_id_size_and_budget(caplog):
+    manager = PluginManager()
+    ctx = _context(manager)
+    chunk = (MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS - 1_000) // 3
+    for name in ("a", "b", "c"):
+        ctx.register_system_prompt_section(f"example.big-{name}", "a" * chunk, max_chars=chunk)
+    ctx.register_system_prompt_section("example.zz-over", "b" * 1_500, max_chars=1_500)
+
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+        manager.render_system_prompt_sections({})
+
+    assert "example.zz-over" in caplog.text
+    assert "1500 chars" in caplog.text
+    assert f"{MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS} chars" in caplog.text

@@ -433,8 +433,8 @@ The contract is deliberately narrow:
   session**. Its rendered bytes are frozen on compression and recovered from
   the already-persisted full system prompt after a process restart/resume;
   plugin state is not re-read for an existing session.
-- `max_chars` is capped at 4,000 characters. All plugin sections together,
-  including their audit headings, are capped at 8,000 characters and 32
+- `max_chars` is capped at 40,000 characters (default 4,000; a plugin opts in with `max_chars`). All plugin sections together,
+  including their audit headings, are capped at 64,000 characters and 32
   sections. Empty, non-string, oversized, aggregate-over-budget, or raising
   sections are skipped with a warning; prompt construction continues.
 - Every accepted section is named in the prompt and logged at session start
