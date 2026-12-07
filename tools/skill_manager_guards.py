@@ -5,6 +5,7 @@ so test patches keep working."""
 
 import contextvars as _ctxvars
 import logging
+import os
 import threading
 from contextlib import suppress
 from pathlib import Path
@@ -87,6 +88,49 @@ def _resolved_roots(skill_path: Path):
         with suppress(OSError):
             roots.append((root, root.resolve()))
     return resolved, roots
+
+
+def _external_skills_root(skill_path: Path) -> Optional[Path]:
+    """The ``skills.external_dirs`` root a skill path was reached through or lives under, else None.
+
+    Both forms count: the path as found (an external dir may be a farm of links into another tree,
+    so a skill reached through the farm resolves outside it) and the resolved path (a local link into
+    an external dir). The profile skills dir and ``skills.create_dir`` are writable by configuration
+    and are checked first on the resolved path, so they win even when an external root contains them
+    or a farm entry links out to them. Lookup errors propagate, so a broken config refuses the write
+    instead of opening the guard."""
+    from agent.skill_utils import get_external_skills_dirs, get_skill_create_dir
+    from tools import skill_manager_tool as _smt
+    as_found = Path(os.path.abspath(skill_path))
+    try:
+        resolved = skill_path.resolve()
+    except OSError:
+        resolved = as_found
+    writable = [_smt._skills_dir(), get_skill_create_dir()]
+    for root in writable:
+        if root is None:
+            continue
+        with suppress(OSError):
+            root = root.resolve()
+        if resolved.is_relative_to(root):
+            return None
+    return next((root for root in get_external_skills_dirs()
+                 if resolved.is_relative_to(root) or as_found.is_relative_to(root)), None)
+
+
+def _external_dir_guard(name: str, skill_path: Path) -> Optional[dict[str, Any]]:
+    """Refuse every skill_manage write on a skill read from ``skills.external_dirs``, whoever asks.
+
+    An external dir is owned elsewhere (a deployed release, another repository): an edit in place
+    never reaches git and is lost at the next deploy, so the change belongs in the source
+    repository. Reads (skill_view) are unaffected."""
+    root = _external_skills_root(skill_path)
+    if root is None:
+        return None
+    return _refusal(
+        f"Skill '{name}' is read from an external directory ({root}); change it in its source "
+        f"repository through a worktree and a PR. skill_manage does not write to "
+        f"skills.external_dirs: an edit there never reaches git and is lost at the next deploy.")
 
 
 def _containing_skills_root(skill_path: Path) -> Path:

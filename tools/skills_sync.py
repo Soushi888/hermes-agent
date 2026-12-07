@@ -102,11 +102,14 @@ def _iter_active_skill_mds(sort: bool = False) -> Iterator[Path]:
 def _build_external_skill_index() -> set[str]:
     """Names (directory and frontmatter) of every skill provided by external_dirs,
     so sync_skills never shadows an externally-delegated skill."""
-    from agent.skill_utils import get_external_skills_dirs, _external_dirs_cache_clear
+    from agent.skill_utils import get_external_skills_dirs, _external_dirs_cache_clear, iter_skill_index_files
     _external_dirs_cache_clear()  # so a config edit (or a test patch) is seen
     external_names: set[str] = set()
     for ext_dir in get_external_skills_dirs():
-        for skill_md in _iter_skill_mds(ext_dir):
+        # Walked as the loader walks it (links followed): an external dir may be a farm of links.
+        for skill_md in iter_skill_index_files(ext_dir, "SKILL.md"):
+            if is_excluded_skill_path(skill_md):
+                continue
             external_names.update({skill_md.parent.name, read_skill_name(skill_md, "")})
     external_names.discard("")
     return external_names

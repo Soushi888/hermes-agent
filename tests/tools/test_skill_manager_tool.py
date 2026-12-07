@@ -918,10 +918,13 @@ class TestSecurityScanGate:
 @contextmanager
 def _two_roots(local_dir: Path, external_dir: Path):
     """Patch the skill manager so local SKILLS_DIR = local_dir and
-    get_all_skills_dirs() returns [local_dir, external_dir] in order."""
+    get_all_skills_dirs() returns [local_dir, external_dir] in order, external_dir being the
+    skills.external_dirs entry."""
     with patch("tools.skills_tool.SKILLS_DIR", local_dir), \
          patch("agent.skill_utils.get_all_skills_dirs",
-               return_value=[local_dir, external_dir]):
+               return_value=[local_dir, external_dir]), \
+         patch("agent.skill_utils.get_external_skills_dirs",
+               return_value=[external_dir.resolve()]):
         yield
 
 
@@ -936,16 +939,16 @@ def _write_external_skill(external_dir: Path, name: str = "ext-skill") -> Path:
 
 
 class TestExternalSkillMutations:
-    """Verify skill_manage can patch/edit/write/remove/delete skills that live
-    under skills.external_dirs — in place, without duplicating to local.
+    """skill_manage refuses to write a skill under skills.external_dirs, and names the root.
 
-    Regression for issues #4759 and #4381: the read-only gate used to refuse
-    with 'Skill X is in an external directory and cannot be modified', which
-    caused agents to create duplicate copies in ~/.hermes/skills/ as a
-    workaround.
+    Upstream (#4759, #4381) writes such skills in place so agents stop duplicating them into
+    ~/.hermes/skills. This fork refuses instead: an external dir here is a deployed release or
+    another repository, where an in-place edit never reaches git and is lost at the next deploy.
+    The duplicate path stays closed too, since create refuses a name that exists externally
+    (tests/tools/test_skill_manage_external_guard.py covers every action).
     """
 
-    def test_patch_external_skill_writes_in_place(self, tmp_path):
+    def test_patch_external_skill_is_refused(self, tmp_path):
         local = tmp_path / "local"
         external = tmp_path / "vault"
         local.mkdir(); external.mkdir()
@@ -954,8 +957,9 @@ class TestExternalSkillMutations:
         with _two_roots(local, external):
             result = _patch_skill("ext-skill", "OLD_MARKER", "NEW_MARKER")
 
-        assert result["success"] is True, result
-        assert "NEW_MARKER" in (skill_dir / "SKILL.md").read_text()
+        assert result["success"] is False, result
+        assert "read from an external directory" in result["error"]
+        assert "OLD_MARKER" in (skill_dir / "SKILL.md").read_text()
         # No duplicate in local
         assert not (local / "ext-skill").exists()
 
