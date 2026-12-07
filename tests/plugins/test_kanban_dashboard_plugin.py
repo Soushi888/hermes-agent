@@ -1291,3 +1291,40 @@ def test_ws_events_for_archived_board_does_not_recreate_it(tmp_path, monkeypatch
         "/api/plugins/kanban/events?token=secret-xyz&board=alive"
     ) as ws:
         assert ws is not None
+
+
+# ---------------------------------------------------------------------------
+# PATCH status=blocked with a typed block (parity with `hermes kanban block --kind`)
+# ---------------------------------------------------------------------------
+
+def _block_kind_of(task_id):
+    with kbc.connect() as conn:
+        return conn.execute("SELECT status, block_kind FROM tasks WHERE id = ?", (task_id,)).fetchone()
+
+
+def test_patch_blocked_with_kind_needs_input_types_the_block(client):
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "hold me"}).json()["task"]
+    r = client.patch(
+        f"/api/plugins/kanban/tasks/{t['id']}",
+        json={"status": "blocked", "block_reason": "retenue par Soushi", "block_kind": "needs_input"},
+    )
+    assert r.status_code == 200, r.text
+    row = _block_kind_of(t["id"])
+    assert row["status"] == "blocked"
+    assert row["block_kind"] == "needs_input"
+
+
+def test_patch_blocked_without_kind_stays_untyped(client):
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "legacy"}).json()["task"]
+    r = client.patch(f"/api/plugins/kanban/tasks/{t['id']}", json={"status": "blocked", "block_reason": "wait"})
+    assert r.status_code == 200, r.text
+    assert _block_kind_of(t["id"])["block_kind"] is None
+
+
+def test_patch_block_kind_is_validated_and_needs_blocked_status(client):
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "v"}).json()["task"]
+    bad = client.patch(f"/api/plugins/kanban/tasks/{t['id']}", json={"status": "blocked", "block_kind": "whatever"})
+    assert bad.status_code == 400
+    alone = client.patch(f"/api/plugins/kanban/tasks/{t['id']}", json={"block_kind": "needs_input"})
+    assert alone.status_code == 400
+    assert _block_kind_of(t["id"])["status"] != "blocked"
