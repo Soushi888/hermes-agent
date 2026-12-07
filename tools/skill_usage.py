@@ -279,10 +279,10 @@ def _external_shadow_refusal(skill_name: str) -> Optional[str]:
     """skill_manage's external-dir refusal when ``skill_name`` (directory or frontmatter name) exists under
     ``skills.external_dirs``, else None: a local copy would silently shadow the external skill, whose
     change belongs in its source repository. Lookup errors propagate (fail closed)."""
-    from agent.skill_utils import get_external_skills_dirs
+    from agent.skill_utils import get_external_skills_dirs, iter_skill_index_files
     from tools.skill_manager_guards import _external_dir_guard
     for root in get_external_skills_dirs():
-        for skill_md in root.rglob("SKILL.md"):
+        for skill_md in iter_skill_index_files(root, "SKILL.md"):  # links followed, as the loader does
             if is_excluded_skill_path(skill_md):
                 continue
             if skill_name in (skill_md.parent.name, read_skill_name(skill_md, fallback="")):
@@ -735,9 +735,10 @@ def _find_skill_dir(skill_name: str) -> Optional[Path]:
 
 def _find_external_skill_dir(skill_name: str) -> Optional[Path]:
     """Skill dir under configured external dirs by frontmatter name."""
-    from agent.skill_utils import get_all_skills_dirs
+    from agent.skill_utils import get_all_skills_dirs, iter_skill_index_files
     return next((found for base in get_all_skills_dirs()[1:] if base.exists()
-                 if (found := _match_skill_dir((p for p in base.rglob("SKILL.md") if not is_excluded_skill_path(p)),
+                 if (found := _match_skill_dir((p for p in iter_skill_index_files(base, "SKILL.md")
+                                                if not is_excluded_skill_path(p)),
                                                skill_name)) is not None), None)
 
 
@@ -764,12 +765,12 @@ def is_external_only(skill_name: str) -> bool:
 def _external_skill_names() -> set:
     """Frontmatter names of all skills under configured external dirs (one scan per call; the
     router's set-based provenance uses this instead of a per-skill dir lookup)."""
-    from agent.skill_utils import get_all_skills_dirs
+    from agent.skill_utils import get_all_skills_dirs, iter_skill_index_files
     names: set = set()
     for base in get_all_skills_dirs()[1:]:
         if not base.exists():
             continue
-        for skill_md in base.rglob("SKILL.md"):
+        for skill_md in iter_skill_index_files(base, "SKILL.md"):  # links followed, as the loader does
             if not is_excluded_skill_path(skill_md):
                 names.add(read_skill_name(skill_md, fallback=skill_md.parent.name))
     return names

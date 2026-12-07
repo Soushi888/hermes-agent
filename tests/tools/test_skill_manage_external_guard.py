@@ -187,6 +187,90 @@ class TestRestoreDoesNotShadowAnExternalSkill:
         assert (hermes / "skills" / "mine" / "SKILL.md").exists()
 
 
+class TestLinkFarmExternalDir:
+    """The D13 layout: skills.external_dirs is a farm of absolute links, one per top-level entry of
+    another tree (the deployed release). A skill resolves under the release, not under the farm, and
+    must be refused all the same, nested (utilities/nested) or top-level (top)."""
+
+    @pytest.fixture
+    def farm(self, tmp_path, monkeypatch):
+        hermes = tmp_path / ".hermes"
+        (hermes / "skills").mkdir(parents=True)
+        release = tmp_path / "claude" / "skills"
+        _make_skill(release, "top")
+        _make_skill(release / "utilities", "nested")
+        farm = hermes / "LIFEOS" / "SKILLS"
+        farm.mkdir(parents=True)
+        for entry in ("top", "utilities"):
+            (farm / entry).symlink_to(release / entry, target_is_directory=True)
+        monkeypatch.setenv("HERMES_HOME", str(hermes))
+        import hermes_constants
+        monkeypatch.setattr(hermes_constants, "_hermes_home_cache", None, raising=False)
+        from tools import skills_tool
+        monkeypatch.setattr(skills_tool, "SKILLS_DIR", hermes / "skills")
+        _write_config(hermes, f"skills:\n  external_dirs:\n    - {farm}\n")
+        yield hermes, farm, release
+        from agent import skill_utils as su
+        su._raw_config_cache_clear()
+        su._external_dirs_cache_clear()
+
+    @pytest.mark.parametrize("skill", ["top", "nested"])
+    @pytest.mark.parametrize("label", sorted(WRITES))
+    def test_every_write_through_the_farm_is_refused(self, farm, skill, label):
+        hermes, farm_dir, release = farm
+        before = _snapshot(release)
+        args = dict(WRITES[label])
+        if label == "edit":
+            args["content"] = _skill_md(skill, "Rewritten.")
+
+        res = _call(name=skill, **args)
+
+        assert res["success"] is False, res
+        assert "read from an external directory" in res["error"]
+        assert str(farm_dir.resolve()) in res["error"]
+        assert _snapshot(release) == before
+        assert not (hermes / "skills" / skill).exists()
+
+    @pytest.mark.parametrize("skill", ["top", "nested"])
+    def test_create_of_a_name_only_in_the_farm_is_refused(self, farm, skill):
+        hermes, _farm_dir, release = farm
+        before = _snapshot(release)
+
+        res = _call(action="create", name=skill, content=_skill_md(skill, "A local copy."))
+
+        assert res["success"] is False, res
+        assert "read from an external directory" in res["error"]
+        assert not (hermes / "skills" / skill).exists()
+        assert _snapshot(release) == before
+
+    @pytest.mark.parametrize("skill", ["top", "nested"])
+    def test_restore_of_a_name_in_the_farm_is_refused(self, farm, skill):
+        hermes, _farm_dir, _release = farm
+        _make_skill(hermes / "skills" / ".archive", skill, body="Archived copy.")
+        from tools.skill_usage import restore_skill
+
+        ok, msg = restore_skill(skill)
+
+        assert ok is False, msg
+        assert "read from an external directory" in msg
+        assert not (hermes / "skills" / skill).exists()
+
+    def test_bundled_sync_sees_the_farm_skills_and_defers_to_them(self, farm):
+        from tools.skills_sync import _build_external_skill_index
+
+        assert {"top", "nested"} <= _build_external_skill_index()
+
+    def test_a_farm_link_out_to_a_local_skill_stays_writable(self, farm):
+        hermes, farm_dir, _release = farm
+        local_dir = _make_skill(hermes / "skills", "mine")
+        (farm_dir / "mine").symlink_to(local_dir, target_is_directory=True)
+
+        res = _call(name="mine", **WRITES["patch"])
+
+        assert res["success"] is True, res
+        assert "NEW_MARKER" in (local_dir / "SKILL.md").read_text(encoding="utf-8")
+
+
 class TestWritableTiersAreUnchanged:
     def test_same_name_local_and_external_writes_the_local_copy(self, home):
         hermes, external = home

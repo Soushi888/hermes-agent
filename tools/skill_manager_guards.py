@@ -5,6 +5,7 @@ so test patches keep working."""
 
 import contextvars as _ctxvars
 import logging
+import os
 import threading
 from contextlib import suppress
 from pathlib import Path
@@ -90,17 +91,21 @@ def _resolved_roots(skill_path: Path):
 
 
 def _external_skills_root(skill_path: Path) -> Optional[Path]:
-    """The ``skills.external_dirs`` root a skill path lives under (symlinks followed), else None.
+    """The ``skills.external_dirs`` root a skill path was reached through or lives under, else None.
 
-    The profile skills dir and ``skills.create_dir`` are writable by configuration and win: a path
-    under either is never external, even when an external root contains them. Lookup errors
-    propagate, so a broken config refuses the write instead of opening the guard."""
+    Both forms count: the path as found (an external dir may be a farm of links into another tree,
+    so a skill reached through the farm resolves outside it) and the resolved path (a local link into
+    an external dir). The profile skills dir and ``skills.create_dir`` are writable by configuration
+    and are checked first on the resolved path, so they win even when an external root contains them
+    or a farm entry links out to them. Lookup errors propagate, so a broken config refuses the write
+    instead of opening the guard."""
     from agent.skill_utils import get_external_skills_dirs, get_skill_create_dir
     from tools import skill_manager_tool as _smt
+    as_found = Path(os.path.abspath(skill_path))
     try:
         resolved = skill_path.resolve()
     except OSError:
-        resolved = skill_path.absolute()
+        resolved = as_found
     writable = [_smt._skills_dir(), get_skill_create_dir()]
     for root in writable:
         if root is None:
@@ -109,7 +114,8 @@ def _external_skills_root(skill_path: Path) -> Optional[Path]:
             root = root.resolve()
         if resolved.is_relative_to(root):
             return None
-    return next((root for root in get_external_skills_dirs() if resolved.is_relative_to(root)), None)
+    return next((root for root in get_external_skills_dirs()
+                 if resolved.is_relative_to(root) or as_found.is_relative_to(root)), None)
 
 
 def _external_dir_guard(name: str, skill_path: Path) -> Optional[dict[str, Any]]:
