@@ -1214,3 +1214,43 @@ def test_prune_never_evicts_live_records():
 
     assert {"live-stalling", "live-finalizing", "live-running"} <= survivors
     assert "done-0" not in survivors and len(survivors - {"live-stalling", "live-finalizing", "live-running"}) == ad._MAX_RETAINED_COMPLETED
+
+
+_TOP_ROUTE = {"backend": "rungs", "label": "top", "provider": "anthropic", "model": "claude-opus-5-5",
+              "reasoning_effort": "high", "service_tier": None}
+
+
+def test_batch_notice_shows_each_task_route():
+    """A backend-routed child's route (the proof of its rung) reaches the parent under its own task header."""
+    evt = _make_async_evt(
+        is_batch=True, goals=["audit", "plain"],
+        results=[
+            {"task_index": 0, "status": "completed", "summary": "audited", "route": _TOP_ROUTE},
+            {"task_index": 1, "status": "completed", "summary": "done plainly"},
+        ],
+    )
+    text = format_process_notification(evt)
+    line = "Route: backend=rungs, label=top, provider=anthropic, model=claude-opus-5-5, reasoning_effort=high"
+    assert line in text
+    assert text.count("Route: ") == 1  # the unrouted sibling prints none
+    assert text.index("TASK 1/2") < text.index(line) < text.index("audited") < text.index("TASK 2/2")
+
+
+def test_batch_notice_marks_fallback_and_refusal():
+    evt = _make_async_evt(
+        is_batch=True, goals=["a", "b"],
+        results=[
+            {"task_index": 0, "status": "completed", "summary": "x", "route": {**_TOP_ROUTE, "fallback_activated": True}},
+            {"task_index": 1, "status": "error", "summary": None, "error": "no such rung",
+             "route": {"backend": "rungs", "refused": True}},
+        ],
+    )
+    text = format_process_notification(evt)
+    assert "model=claude-opus-5-5, reasoning_effort=high, fallback activated" in text
+    assert "Route: backend=rungs, refused" in text
+
+
+def test_single_notice_shows_route():
+    text = format_process_notification(_make_async_evt(route=_TOP_ROUTE))
+    assert "Route: backend=rungs, label=top" in text
+    assert "Route: " not in format_process_notification(_make_async_evt())

@@ -249,6 +249,22 @@ def _preamble(evt: dict, title: str, intro: str, completed_at: float, *, with_go
     return lines
 
 
+def _route_line(r: dict) -> list[str]:
+    """The route a backend-routed child ran on (``tools/delegate_tool_child_run._route_report``): backend, rung label,
+    provider, model, effort, and whether a fallback took over. It is the proof of the rung, read off the child, never
+    the child's own report; [] when the result carries none (the default backend's unlabelled route)."""
+    route = r.get("route")
+    if not isinstance(route, dict) or not route:
+        return []
+    parts = [f"{k}={route[k]}" for k in ("backend", "label", "provider", "model", "reasoning_effort", "service_tier")
+             if route.get(k) not in (None, "")]
+    if route.get("fallback_activated"):
+        parts.append("fallback activated")
+    if route.get("refused"):
+        parts.append("refused")
+    return [f"Route: {', '.join(parts)}"] if parts else []
+
+
 def _format_task_failure_notice(evt: dict, deleg_id: str) -> str:
     """One child of a still-running fan-out failed: say which, why, and that the batch goes on."""
     (r,) = (evt.get("results") or [{}])[:1] or [{}]
@@ -320,7 +336,7 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
                   + (f", api_calls={r['api_calls']}" if r.get("api_calls") else "")
                   + (f", {r['duration_seconds']}s" if r.get("duration_seconds") is not None else "")
                   + (", TRUNCATED: hit max_iterations — work may be incomplete" if r_truncated else ""))
-        lines += ["", header + ") ---"]
+        lines += ["", header + ") ---"] + _route_line(r)
         if r_status in _DONE and r_summary:
             if r_truncated:
                 lines.append(_TRUNCATED_SUMMARY_NOTE)
@@ -377,7 +393,7 @@ def _format_async_delegation(evt: dict) -> str:
         "have moved on since dispatching it; the full task source is below so "
         "you can act on the result or re-dispatch if things have changed.",
         completed_at, with_goal=True)
-    lines += _notice_lines([evt]) + [
+    lines += _notice_lines([evt]) + _route_line(evt) + [
         f"Status: {status}" + (f"   API calls: {evt['api_calls']}" if evt.get("api_calls") is not None else "")
         + f"   Duration: {evt.get('duration_seconds', '?')}s"
         + (" [TRUNCATED: hit max_iterations — work may be incomplete]" if truncated else ""),
