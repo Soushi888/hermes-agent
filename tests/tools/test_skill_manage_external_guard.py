@@ -139,6 +139,54 @@ class TestExternalOnlySkillIsReadOnly:
         assert "OLD_MARKER" in res["content"]
 
 
+class TestRestoreDoesNotShadowAnExternalSkill:
+    """`hermes curator restore` puts an archived skill back in the local dir; a name that also exists
+    under skills.external_dirs would come back as a local copy that silently shadows the external one."""
+
+    def _archive(self, hermes: Path, name: str) -> Path:
+        archived = _make_skill(hermes / "skills" / ".archive", name, body="Archived copy.")
+        return archived
+
+    def test_restore_of_a_name_that_exists_externally_is_refused(self, home):
+        hermes, external = home
+        _make_skill(external, "ext-skill")
+        archived = self._archive(hermes, "ext-skill")
+        before = _snapshot(external)
+        from tools.skill_usage import restore_skill
+
+        ok, msg = restore_skill("ext-skill")
+
+        assert ok is False, msg
+        assert "read from an external directory" in msg
+        assert str(external.resolve()) in msg
+        assert not (hermes / "skills" / "ext-skill").exists()
+        assert (archived / "SKILL.md").exists()
+        assert _snapshot(external) == before
+
+    def test_restore_matches_the_external_frontmatter_name_too(self, home):
+        hermes, external = home
+        renamed = _make_skill(external, "dir-name")
+        (renamed / "SKILL.md").write_text(_skill_md("display-name"), encoding="utf-8")
+        self._archive(hermes, "display-name")
+        from tools.skill_usage import restore_skill
+
+        ok, msg = restore_skill("display-name")
+
+        assert ok is False, msg
+        assert "read from an external directory" in msg
+        assert not (hermes / "skills" / "display-name").exists()
+
+    def test_restore_of_a_local_only_name_still_works(self, home):
+        hermes, _external = home
+        self._archive(hermes, "mine")
+        from tools.skill_usage import restore_skill
+
+        ok, msg = restore_skill("mine")
+
+        assert ok is True, msg
+        assert (hermes / "skills" / "mine" / "SKILL.md").exists()
+
+
 class TestWritableTiersAreUnchanged:
     def test_same_name_local_and_external_writes_the_local_copy(self, home):
         hermes, external = home
