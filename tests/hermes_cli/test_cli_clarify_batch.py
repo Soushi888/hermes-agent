@@ -388,6 +388,43 @@ class TestClarifyBatchNavigation:
 
 
 
+class TestClarifyProgramStatus:
+    """The OSC 7501 status leaves ``blocked`` as soon as the clarify panel closes, not at the turn's end:
+    a terminal host (Herdr) listed the agent as waiting on the user for the rest of the turn."""
+
+    @staticmethod
+    def _states_after_close(monkeypatch, close):
+        from hermes_cli import terminal_notify
+
+        written = []
+        monkeypatch.setattr(terminal_notify, "write_tty", written.append)
+        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        cli = _make_cli_stub()
+        del cli._paint_now  # the real repaint: it is what reports the status
+        cli.program_status_enabled, cli._agent_running = True, True
+        cli._approval_state = cli._connection_state = cli._sudo_state = cli._secret_state = None
+        cli._ring_bell = MagicMock()
+        thread, result = _start_batch(cli, [_q(0, "Color?", ["red", "blue"])])
+        deadline = time.time() + 2
+        while not written and time.time() < deadline:  # the panel's first paint reports blocked
+            time.sleep(0.01)
+        close(cli, cli._clarify_state)
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+        return result["value"]["outcome"], [s.split(";", 1)[1].split(":")[0] for s in written]
+
+    def test_submitted_answer_reports_working_again(self, monkeypatch):
+        outcome, states = self._states_after_close(monkeypatch, lambda cli, state: cli._clarify_batch_enter(state))
+        assert outcome == "submitted"
+        assert states == ["state=blocked", "state=working"]
+
+    def test_cancelled_panel_reports_working_again(self, monkeypatch):
+        outcome, states = self._states_after_close(
+            monkeypatch, lambda cli, state: cli._clear_active_overlays_for_interrupt())
+        assert outcome == "cancelled"
+        assert states == ["state=blocked", "state=working"]
+
+
 class TestClarifyBellOnPrompt:
     """display.bell_on_prompt rings BEL when a clarify modal opens; off is silent."""
 
