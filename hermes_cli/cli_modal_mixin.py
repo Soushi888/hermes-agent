@@ -1021,8 +1021,10 @@ class CLIModalMixin:
 
         result = self._poll_modal_queue(response_queue, "_clarify_deadline")
         if result is not _TIMED_OUT:
-            self._clarify_deadline = None
             outcome = "cancelled" if result is None else "submitted"
+            # The panel is gone (locked or cleared by an interrupt), but nothing repainted since: tear
+            # down here so the OSC 7501 status leaves `blocked` now, not at the turn's end.
+            self._clarify_teardown()
             return {"answers": dict(state["answers"]), "outcome": outcome}
         partial = dict(state["answers"])
         self._clarify_teardown()
