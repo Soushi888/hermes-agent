@@ -27,6 +27,7 @@ provider_routing:
   order: []               # Explicit provider priority order
   require_parameters: false  # Only use providers that support all parameters
   data_collection: null   # Control data collection ("allow" or "deny")
+  zdr: false              # true = Zero Data Retention endpoints only
 ```
 
 :::info
@@ -102,11 +103,28 @@ provider_routing:
   data_collection: "deny"
 ```
 
+### `zdr`
+
+When `true`, OpenRouter routes the request only to Zero Data Retention endpoints (OpenRouter's
+`provider.zdr` preference). Use it when the prompts carry data that must not be stored, for example a
+profile dedicated to client work. It can be set flat or per model, and it only ever tightens routing: a
+per-model `zdr: false` does not lift a flat `zdr: true`.
+
+```yaml
+provider_routing:
+  zdr: true
+```
+
+`zdr` is a per-request guarantee. OpenRouter also lets you enforce ZDR on the account or on a guardrail
+bound to an API key; with either in place, the request is ZDR-routed whatever this setting says. Check
+there whether your account allows Safety Retention endpoints, which `zdr: true` may still use.
+
 ### Per-model overrides (`models`)
 
 Pin a different provider set per model. Keys under `models` are model ids; each entry takes the same
-`sort` / `only` / `ignore` / `order` / `require_parameters` / `data_collection` keys and overrides the
-flat value for that model only. Anything you don't set per model falls through to the flat defaults.
+`sort` / `only` / `ignore` / `order` / `require_parameters` / `data_collection` / `zdr` keys and overrides the
+flat value for that model only (except `zdr`, which can only be turned on). Anything you don't set per
+model falls through to the flat defaults.
 
 ```yaml
 provider_routing:
@@ -207,6 +225,9 @@ provider_sort      ← from provider_routing.sort
 provider_require_parameters ← from provider_routing.require_parameters
 provider_data_collection    ← from provider_routing.data_collection
 ```
+
+`provider_routing.zdr` and the per-model `models` entries are not constructor parameters: they are read
+from `config.yaml` on each request, so they follow `/model` switches and the active profile's config.
 
 :::tip
 You can combine multiple options. For example, sort by price but exclude certain providers and require parameter support:
