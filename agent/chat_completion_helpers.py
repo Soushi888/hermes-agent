@@ -460,19 +460,28 @@ def _provider_preferences_for_agent(agent) -> dict[str, Any]:
 
     ``provider_routing.models.<id>`` overlays the flat constructor values for the CURRENT
     ``agent.model`` (so ``/model`` switches, fallbacks, and delegated children on another
-    model each get their own pins without any surface re-plumbing the kwargs)."""
+    model each get their own pins without any surface re-plumbing the kwargs).
+
+    ``provider_routing.zdr`` (flat or per model) is read here too and only ever tightens routing:
+    OpenRouter then serves the request from Zero Data Retention endpoints only, and a per-model
+    ``zdr: false`` cannot lift a flat ``zdr: true``."""
     flat = {"only": agent.providers_allowed, "ignore": agent.providers_ignored, "order": agent.providers_order,
         "sort": agent.provider_sort, "require_parameters": agent.provider_require_parameters,
         "data_collection": agent.provider_data_collection}
     per_model = {}
+    zdr = False
     with contextlib.suppress(Exception):
         from hermes_cli.config import load_config_readonly
         from hermes_constants import resolve_per_model_provider_routing
+        from utils.env import is_truthy_value
         _pr = load_config_readonly().get("provider_routing")
-        per_model = resolve_per_model_provider_routing(agent.model, (_pr or {}).get("models") if isinstance(_pr, dict) else None)
+        _pr = _pr if isinstance(_pr, dict) else {}
+        per_model = resolve_per_model_provider_routing(agent.model, _pr.get("models"))
+        zdr = is_truthy_value(_pr.get("zdr")) or is_truthy_value(per_model.get("zdr"))
     merged = {**flat, **{k: v for k, v in per_model.items() if k in flat}}
     merged["sort"] = _validated_openrouter_provider_sort(merged["sort"])
     merged["require_parameters"] = True if merged["require_parameters"] else None
+    merged["zdr"] = True if zdr else None
     return {key: value for key, value in merged.items() if value}
 
 
